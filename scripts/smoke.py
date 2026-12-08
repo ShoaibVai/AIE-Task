@@ -10,13 +10,14 @@ import tempfile
 import time
 from pathlib import Path
 
-import fitz
 import httpx
 import openpyxl
 from PIL import Image, ImageDraw
 
 
 def _make_pdf() -> bytes:
+    import fitz
+
     doc = fitz.open()
     page = doc.new_page()
     page.insert_text(

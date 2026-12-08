@@ -60,4 +60,26 @@ SMOKE OK
 - **Known gaps**: None for Phase 2.
 - **Next**: Phase 3 — Segmentation, LLM extraction, grounding, validation, `needs_review`.
 
+## Phase 3: Segmentation, Extraction, Grounding, Validation
+- **Done**:
+  - Implemented `app/llm.py` (`LlmClient`, `OllamaLlmClient` with `temperature=0, seed=0, num_ctx=8192, keep_alive="30m"`, JSON repair retry, `FakeLlmClient` with zero-network deterministic extraction & embeddings).
+  - Implemented `app/segmentation.py` (rule-first 1-4 page segmentation with LLM tie-breaker).
+  - Implemented `app/grounding.py` (deterministic normalization, Unicode digit support, exact Decimal & fuzzy text >= 0.85 grounding, deterministic confidence `min(ocr_conf, grounding_score)`, currency disambiguation, 200 line-item cap).
+  - Implemented `app/validation.py` (V1-V8 deterministic rules with `Decimal`, `needs_review` flag).
+  - Wired segmentation, chunked extraction, grounding, and validation into `app/worker.py`.
+  - Added `tests/test_phase3_extraction.py` (4 tests covering multi-invoice PDF, grounding/injection, currency, and V1-V8).
+- **Command output**:
+```text
+$ make test
+16 passed, 6 warnings in 3.72s (83% coverage)
+
+$ make smoke
+Uploaded 3 files: ['3cd97072-f9e5-496a-9e7b-99a62ed8ee84', '1f086170-f1b7-488b-9adc-34d97823d80a', '92bc6644-75d5-4626-807c-eeb8a5c317b5']
+Documents in DB: 3
+SMOKE OK
+```
+- **Known gaps**: Minor `ruff` E501 line-length warnings to clean up in Phase 8.
+- **Next**: Phase 4 — Corrections (`PATCH /invoices/{id}`), reprocess (`POST /documents/{id}/reprocess`), keyword + semantic search (`GET /search`), embeddings.
+
+
 

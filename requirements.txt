@@ -15,7 +15,6 @@ click-repl==0.4.1
 coverage==7.18.0
 et-xmlfile==2.0.0
 fastapi==0.165.2
-flatbuffers==25.12.19
 h11==0.16.0
 httpcore==1.0.9
 httptools==0.9.0
@@ -28,9 +27,7 @@ mako==1.4.3
 markupsafe==3.0.4
 mypy==2.4.1
 mypy-extensions==1.2.0
-networkx==3.6.1
 numpy==2.4.6
-onnxruntime==1.32.0
 opencv-python-headless==5.1.0.95
 openpyxl==3.1.5
 opentelemetry-api==1.46.1
@@ -41,17 +38,13 @@ pgvector==0.5.1
 pillow==13.0.0
 pluggy==1.7.0
 prompt-toolkit==3.0.53
-protobuf==7.36.2
-psutil==7.2.2
 psycopg==3.3.10
 psycopg-binary==3.3.10
 pydantic==2.14.4
 pydantic-core==2.50.5
 pydantic-settings==2.16.4
 pygments==2.21.0
-pymupdf==1.25.5
-pymupdf-layout==2.2
-pymupdf4llm==2.2
+pymupdf==1.24.14
 pytesseract==0.3.13
 pytest==9.2.0
 pytest-cov==7.1.0
@@ -66,10 +59,8 @@ ruff==0.17.6
 six==1.17.0
 sqlalchemy==2.1.10
 starlette==1.10.0
-tabulate==0.10.0
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-tzdata==2026.6
 tzlocal==5.4.5
 uvicorn==0.56.0
 uvloop==0.23.0
