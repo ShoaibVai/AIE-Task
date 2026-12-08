@@ -16,7 +16,9 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b-instruct"
     embed_model: str = "nomic-embed-text"
     llm_mode: str = "ollama"  # ollama | fake
-    ocr_engine: str = "paddle"  # paddle | tesseract | oxr
+    ocr_engine: str = "oxr"  # paddle | tesseract | oxr
+    oxr_model_path: str = "./models/OXR-1.0"
+    oxr_max_new_tokens: int = 2048
 
     api_key: str = "dev-secret-key-change-me"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"

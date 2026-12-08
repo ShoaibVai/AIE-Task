@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageFilter
+
+logger = logging.getLogger(__name__)
 
 try:
     import cv2  # type: ignore
@@ -115,14 +120,114 @@ class TesseractOcrEngine(OcrEngine):
         return OcrResult(text=text, confidence=round(max(0.0, min(1.0, mean_conf)), 4))
 
 
+class OxrOcrEngine(OcrEngine):
+    """SoMarkAI/OXR-1.0 vision-language OCR engine via Hugging Face transformers."""
+
+    DEFAULT_PROMPT = "Recognize the whole page content of the image."
+
+    def __init__(
+        self,
+        model_path: str = "./models/OXR-1.0",
+        max_new_tokens: int = 2048,
+    ) -> None:
+        import torch
+        from transformers import AutoConfig, AutoModel, AutoModelForCausalLM
+        from transformers.dynamic_module_utils import get_class_from_dynamic_module
+
+        self._torch = torch
+        self._max_new_tokens = max_new_tokens
+        local_dir = Path(model_path)
+        local_only = local_dir.exists()
+        resolved = str(local_dir) if local_only else "SoMarkAI/OXR-1.0"
+
+        # Register dynamic Siglip2NavitConfig against Siglip2NavitModel when
+        # transformers loads configuration_oxr and modeling_oxr under separate module hashes.
+        try:
+            cfg = AutoConfig.from_pretrained(
+                resolved, trust_remote_code=True, local_files_only=local_only
+            )
+            if hasattr(cfg, "vit_config"):
+                vit_cls = get_class_from_dynamic_module(
+                    "modeling_oxr.Siglip2NavitModel", resolved, local_files_only=local_only
+                )
+                AutoModel.register(type(cfg.vit_config), vit_cls, exist_ok=True)
+        except Exception:
+            cfg = None
+
+        self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self._dtype = torch.bfloat16 if self._device.type == "cuda" else torch.float32
+        pretrained_kwargs: dict[str, Any] = {
+            "trust_remote_code": True,
+            "dtype": self._dtype,
+            "local_files_only": local_only,
+        }
+        if cfg is not None:
+            pretrained_kwargs["config"] = cfg
+        model: Any = AutoModelForCausalLM.from_pretrained(resolved, **pretrained_kwargs)
+        model.to(self._device)
+        # Re-initialize non-persistent indicator_token_indices buffer in case
+        # transformers meta-device loading left it uninitialized.
+        if hasattr(model, "indicator_token_indices") and hasattr(model, "config"):
+            v_size = int(model.config.visual_vocab_size)
+            model.indicator_token_indices = torch.arange(
+                v_size - 4, v_size, dtype=torch.long, device=self._device
+            )
+        model.eval()
+        self._model = model
+
+    def recognize(self, image: np.ndarray, timeout_sec: int = 60) -> OcrResult:
+        pil_img = Image.fromarray(image).convert("RGB")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": pil_img},
+                    {"type": "text", "text": self.DEFAULT_PROMPT},
+                ],
+            }
+        ]
+        input_ids, pixel_values, grid_thws = self._model.preprocess_inputs(messages)
+        input_ids = input_ids.to(self._device)
+        if pixel_values is not None:
+            pixel_values = pixel_values.to(device=self._device, dtype=self._dtype)
+        if grid_thws is not None:
+            grid_thws = grid_thws.to(self._device)
+
+        with self._torch.inference_mode():
+            output_ids = self._model.generate(
+                inputs=input_ids,
+                pixel_values=pixel_values,
+                grid_thws=grid_thws,
+                max_new_tokens=self._max_new_tokens,
+                max_time=float(timeout_sec),
+                do_sample=False,
+            )
+
+        text = self._model.text_tokenizer.decode(output_ids[0], skip_special_tokens=True).strip()
+        confidence = 0.95 if text else 0.0
+        return OcrResult(text=text, confidence=confidence)
+
+
 _cached_engine: OcrEngine | None = None
 
 
-def get_ocr_engine(preferred: str = "paddle") -> OcrEngine:
+def get_ocr_engine(preferred: str = "oxr") -> OcrEngine:
     global _cached_engine
     if _cached_engine is not None:
         return _cached_engine
-    if preferred == "paddle":
+    if preferred == "oxr":
+        try:
+            from app.config import get_settings
+
+            cfg = get_settings()
+            _cached_engine = OxrOcrEngine(
+                model_path=cfg.oxr_model_path,
+                max_new_tokens=cfg.oxr_max_new_tokens,
+            )
+            return _cached_engine
+        except Exception as exc:
+            logger.warning("Failed to initialize OxrOcrEngine, falling back: %s", exc)
+    if preferred in ("paddle", "oxr"):
         try:
             _cached_engine = PaddleOcrEngine()
             return _cached_engine

@@ -9,6 +9,7 @@ __pycache__/
 .coverage
 htmlcov/
 data/
+models/
 node_modules
 node_modules/
 frontend/node_modules
