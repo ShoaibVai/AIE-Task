@@ -22,3 +22,22 @@ SKIPPED (DATABASE_URL not set to PostgreSQL; host has no local Postgres)
 ```
 - **Known gaps**: Live Ollama (`spike_ollama.py`) and PostgreSQL+pgvector (`spike_pgvector.py`) spikes skipped on build host due to missing Docker/Postgres/Ollama services (tracked in `docs/KNOWN_ISSUES.md`).
 - **Next**: Phase 1 — Scaffold, Docker Compose, Makefile, DB + Alembic migrations, file detection, streaming upload with dedup and limits, job skeleton + `processing_history`.
+
+## Phase 1: Scaffold, DB, Upload API, Job Skeleton
+- **Done**:
+  - Created `pyproject.toml`, `requirements.txt`, `.env.example`, `Makefile`, `Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`.
+  - Implemented `app/config.py`, `app/db.py`, `app/models.py`, `app/schemas.py`, `app/security.py`, `app/ingestion.py`, `app/worker.py`, `app/main.py`, and Alembic `0001_initial.py`.
+  - Added `scripts/smoke.py` and `tests/test_phase1_api.py`.
+- **Command output**:
+```text
+$ make test
+7 passed, 6 warnings in 0.86s (86% coverage)
+
+$ make smoke
+Uploaded 3 files: ['dbb9693d-3375-4b8a-b956-01026fa3f87d', 'd6c3476c-93a6-4cca-933d-525c11aa9e68', '78d3bf38-5194-4818-be8b-ee17790f8768']
+Documents in DB: 3
+SMOKE OK
+```
+- **Known gaps**: `/mnt/Abyss` is mounted `noexec` so `.venv/bin/ruff` cannot execute directly from the venv; `mypy==2.4.1` segfaulted on Python 3.11.16.
+- **Next**: Phase 2 — PDF, OCR, and spreadsheet pipelines, image preprocessing, page progress, Permanent vs Transient errors.
+
