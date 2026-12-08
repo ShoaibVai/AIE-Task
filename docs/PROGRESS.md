@@ -101,6 +101,32 @@ SMOKE OK
 - **Known gaps**: None for Phase 4.
 - **Next**: Phase 5 — React frontend (Vite + React + TypeScript + TanStack Query, polling, Upload, Documents, Document Detail, Search, Cross-checks).
 
+## Phase 5: React Frontend
+- **Done**:
+  - Scaffolded Vite + React + TypeScript + TanStack Query in `frontend/`.
+  - Implemented `frontend/src/api.ts` (`X-API-Key` via `VITE_API_KEY`, blob file viewer) and `frontend/src/App.tsx`:
+    - Drag-and-drop multi-file Upload with per-file status/error/dedup display.
+    - Batch status poller (`GET /documents/status?ids=...`, 2s -> 10s backoff, stops at terminal states).
+    - Documents table with filters (`supplier`, `status`, `needs_review`).
+    - Document Detail view with confidence badges, source snippets/pages, validation errors, inline edit -> `PATCH /invoices/{id}`, reprocess (keep/discard edits), and original file viewer.
+    - Search view (keyword + semantic toggle) and Cross-Checks view.
+  - Verified `tsc --noEmit` and `vite build`.
+- **Command output**:
+```text
+$ cd frontend && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build
+✓ 74 modules transformed.
+dist/index.html                  0.34 kB │ gzip:  0.24 kB
+dist/assets/index-D9wYscVS.js  276.87 kB │ gzip: 86.14 kB
+✓ built in 760ms
+
+$ make test && make smoke
+18 passed, 6 warnings in 4.16s (84% coverage)
+SMOKE OK
+```
+- **Known gaps**: None for Phase 5.
+- **Next**: Phase 6 — Cross-verification backend (`app/crosscheck.py`, `GET /cross-checks`, `POST /cross-checks/run`, auto-run on document completion) + UI verification.
+
+
 
 
 
