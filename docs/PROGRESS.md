@@ -126,6 +126,25 @@ SMOKE OK
 - **Known gaps**: None for Phase 5.
 - **Next**: Phase 6 — Cross-verification backend (`app/crosscheck.py`, `GET /cross-checks`, `POST /cross-checks/run`, auto-run on document completion) + UI verification.
 
+## Phase 6: Cross-Verification Backend & UI
+- **Done**:
+  - Implemented `app/crosscheck.py` (`invoice <-> receipt` and `invoice <-> spreadsheet_row` matching by exact `invoice_number` or fuzzy supplier >= 0.85 + total within tol; reports `matched`, `mismatched`, `unmatched` with field-level `diffs`).
+  - Wired `run_cross_checks_all` into `app/worker.py` (`cross_checked` stage) and added `GET /cross-checks` + `POST /cross-checks/run` in `app/main.py`.
+  - Added `tests/test_phase6_crosscheck.py` verifying matched, mismatched, missing, and extra rows.
+- **Command output**:
+```text
+$ make test
+19 passed, 6 warnings in 4.50s (85% coverage)
+
+$ make smoke
+Uploaded 3 files: ['a5cc64e5-57a7-4d04-81c5-1fe5cd8739dd', 'bd978a5a-e728-442d-a3a5-6281ddf7ba91', '167dfc19-c9c1-4905-bd49-dedd9b5daed6']
+Documents in DB: 3
+SMOKE OK
+```
+- **Known gaps**: None for Phase 6.
+- **Next**: Phase 7 — Synthetic dataset generator (`scripts/generate_dataset.py`), evaluation runner (`scripts/evaluate.py` -> `docs/EVALUATION.md`), performance run, and additional tests.
+
+
 
 
 

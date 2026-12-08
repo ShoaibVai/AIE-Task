@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.crosscheck import run_cross_checks_all
 from app.db import get_session_factory
 from app.grounding import ground_extraction
 from app.llm import TransientLlmError, get_llm_client
@@ -310,6 +311,21 @@ def process_document(self: Any, document_id: str) -> dict[str, Any]:
                 )
             except TransientLlmError as exc:
                 raise TransientProcessingError(str(exc)) from exc
+
+        # Stage 4: Auto cross-verification against existing data
+        if doc.stage in ("parsed", "embedded"):
+            cc_t0 = time.perf_counter()
+            run_cross_checks_all(db, cfg)
+            doc.stage = "cross_checked"
+            db.commit()
+            record_history(
+                db,
+                document_id,
+                "cross_checked",
+                "ok",
+                int((time.perf_counter() - cc_t0) * 1000),
+                attempt=attempt,
+            )
 
         doc.status = "completed"
         doc.stage = "completed"

@@ -17,12 +17,14 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings, get_settings
+from app.crosscheck import run_cross_checks_all
 from app.db import Base, get_db, get_engine
 from app.ingestion import stream_and_register_upload
-from app.models import Correction, Document, Invoice, ProcessingHistory, SpreadsheetRow
+from app.models import Correction, CrossCheck, Document, Invoice, ProcessingHistory, SpreadsheetRow
 from app.schemas import (
     BatchStatusResponse,
     CorrectionOut,
+    CrossCheckOut,
     DocumentListResponse,
     DocumentResultResponse,
     DocumentStatusResponse,
@@ -593,3 +595,48 @@ def search(
         total_max=total_max,
     )
     return {"query": q, "semantic": semantic, "items": results}
+
+
+@app.get("/cross-checks")
+def list_cross_checks(
+    status_filter: str | None = Query(default=None, alias="status"),
+    _api_key: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = select(CrossCheck)
+    if status_filter:
+        stmt = stmt.where(CrossCheck.status == status_filter)
+    rows = db.scalars(stmt.order_by(CrossCheck.created_at.desc())).all()
+    return {
+        "items": [
+            CrossCheckOut(
+                id=r.id,
+                pair_type=r.pair_type,
+                left_document_id=r.left_document_id,
+                left_invoice_id=r.left_invoice_id,
+                right_document_id=r.right_document_id,
+                right_invoice_id=r.right_invoice_id,
+                right_row_id=r.right_row_id,
+                match_key=r.match_key,
+                status=r.status,
+                diffs=r.diffs,
+                created_at=r.created_at,
+            )
+            for r in rows
+        ]
+    }
+
+
+@app.post("/cross-checks/run")
+def trigger_cross_checks(
+    _api_key: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    rows = run_cross_checks_all(db, settings)
+    return {
+        "count": len(rows),
+        "matched": sum(1 for r in rows if r.status == "matched"),
+        "mismatched": sum(1 for r in rows if r.status == "mismatched"),
+        "unmatched": sum(1 for r in rows if r.status == "unmatched"),
+    }
