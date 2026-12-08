@@ -81,5 +81,26 @@ SMOKE OK
 - **Known gaps**: Minor `ruff` E501 line-length warnings to clean up in Phase 8.
 - **Next**: Phase 4 — Corrections (`PATCH /invoices/{id}`), reprocess (`POST /documents/{id}/reprocess`), keyword + semantic search (`GET /search`), embeddings.
 
+## Phase 4: Corrections, Reprocess, and Search
+- **Done**:
+  - Implemented `PATCH /invoices/{id}` (whitelisted fields, `corrections` audit trail, `overrides`, `manually_corrected=True`, synchronous re-validation).
+  - Implemented `POST /documents/{id}/reprocess` (preserves `overrides` across reprocess, `?discard_corrections=true` clears them).
+  - Added `embedded` stage in `app/worker.py` storing 768-dim page embeddings.
+  - Implemented `app/search.py` and `GET /search` supporting keyword + semantic search (`pgvector` cosine distance on PostgreSQL, Python cosine similarity on SQLite) with filters.
+  - Added `tests/test_phase4_search_corrections.py` (2 new tests).
+- **Command output**:
+```text
+$ make test
+18 passed, 6 warnings in 3.86s (84% coverage)
+
+$ make smoke
+Uploaded 3 files: ['e3ee3de0-5c42-4da3-ab9a-e148cfaf5b7d', 'b96d3b0f-edd8-440e-878d-edf963359023', '995c35dc-8d3e-49ff-a863-60647389d054']
+Documents in DB: 3
+SMOKE OK
+```
+- **Known gaps**: None for Phase 4.
+- **Next**: Phase 5 — React frontend (Vite + React + TypeScript + TanStack Query, polling, Upload, Documents, Document Detail, Search, Cross-checks).
+
+
 
 

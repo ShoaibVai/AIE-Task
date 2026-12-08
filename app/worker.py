@@ -224,6 +224,15 @@ def process_document(self: Any, document_id: str) -> dict[str, Any]:
                     inv.confidence = grounded["confidence"]
                     inv.raw_llm = raw_llm
                     inv.warnings = grounded["warnings"]
+                    # Re-apply manual overrides so edits survive reprocess
+                    if inv.overrides:
+                        updated_fields = dict(inv.fields)
+                        for k, ovr_val in inv.overrides.items():
+                            f_entry = dict(updated_fields.get(k) or {})
+                            f_entry["value"] = ovr_val
+                            f_entry["manually_corrected"] = True
+                            updated_fields[k] = f_entry
+                        inv.fields = updated_fields
                     db.query(LineItem).filter(LineItem.invoice_id == inv.id).delete()
                 else:
                     inv = Invoice(
@@ -275,6 +284,32 @@ def process_document(self: Any, document_id: str) -> dict[str, Any]:
                 int((time.perf_counter() - ext_t0) * 1000),
                 attempt=attempt,
             )
+
+        # Stage 3: Embeddings for semantic search
+        if doc.stage == "validated" and doc.file_type not in ("xlsx", "xls", "csv"):
+            emb_t0 = time.perf_counter()
+            llm = get_llm_client(cfg)
+            pages = list(
+                db.scalars(
+                    select(Page).where(Page.document_id == doc.id).order_by(Page.page_no)
+                ).all()
+            )
+            try:
+                for p in pages:
+                    if p.text.strip():
+                        p.embedding = llm.embed(p.text, is_query=False)
+                doc.stage = "embedded"
+                db.commit()
+                record_history(
+                    db,
+                    document_id,
+                    "embedded",
+                    "ok",
+                    int((time.perf_counter() - emb_t0) * 1000),
+                    attempt=attempt,
+                )
+            except TransientLlmError as exc:
+                raise TransientProcessingError(str(exc)) from exc
 
         doc.status = "completed"
         doc.stage = "completed"

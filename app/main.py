@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.config import Settings, get_settings
 from app.db import Base, get_db, get_engine
 from app.ingestion import stream_and_register_upload
-from app.models import Document, Invoice, ProcessingHistory, SpreadsheetRow
+from app.models import Correction, Document, Invoice, ProcessingHistory, SpreadsheetRow
 from app.schemas import (
     BatchStatusResponse,
     CorrectionOut,
@@ -28,6 +28,7 @@ from app.schemas import (
     DocumentStatusResponse,
     DocumentSummary,
     InvoiceOut,
+    InvoicePatchRequest,
     LineItemOut,
     ProcessingHistoryItem,
     SpreadsheetRowOut,
@@ -35,7 +36,9 @@ from app.schemas import (
     UploadResponse,
     ValidationErrorOut,
 )
+from app.search import search_documents
 from app.security import require_api_key, require_upload_rate_limit
+from app.validation import effective_invoice_values, persist_validation
 from app.worker import process_document
 
 
@@ -313,6 +316,42 @@ def _money_str(val: Any) -> str | None:
     return f"{val:.2f}" if hasattr(val, "__float__") else str(val)
 
 
+def _invoice_to_out(inv: Invoice) -> InvoiceOut:
+    eff = effective_invoice_values(inv)
+    return InvoiceOut(
+        id=inv.id,
+        doc_kind=inv.doc_kind,
+        segment_start_page=inv.segment_start_page,
+        segment_end_page=inv.segment_end_page,
+        invoice_number=eff["invoice_number"],
+        invoice_date=eff["invoice_date"],
+        supplier_name=eff["supplier_name"],
+        customer_name=eff["customer_name"],
+        subtotal=_money_str(eff["subtotal"]),
+        tax=_money_str(eff["tax"]),
+        total=_money_str(eff["total"]),
+        currency=eff["currency"],
+        fields=inv.fields,
+        confidence=inv.confidence,
+        overrides=inv.overrides,
+        warnings=inv.warnings,
+        needs_review=inv.needs_review,
+        line_items=[
+            LineItemOut(
+                id=li.id,
+                line_no=li.line_no,
+                description=li.description,
+                quantity=str(li.quantity) if li.quantity is not None else None,
+                unit_price=_money_str(li.unit_price),
+                amount=_money_str(li.amount),
+            )
+            for li in sorted(inv.line_items, key=lambda x: x.line_no)
+        ],
+        validation_errors=[ValidationErrorOut.model_validate(ve) for ve in inv.validation_errors],
+        corrections=[CorrectionOut.model_validate(c) for c in inv.corrections],
+    )
+
+
 @app.get("/documents/{document_id}/result", response_model=DocumentResultResponse)
 def document_result(
     document_id: str,
@@ -360,41 +399,7 @@ def document_result(
 
     return DocumentResultResponse(
         document=DocumentSummary.model_validate(doc),
-        invoices=[
-            InvoiceOut(
-                id=inv.id,
-                doc_kind=inv.doc_kind,
-                segment_start_page=inv.segment_start_page,
-                segment_end_page=inv.segment_end_page,
-                invoice_number=inv.invoice_number,
-                invoice_date=inv.invoice_date,
-                supplier_name=inv.supplier_name,
-                customer_name=inv.customer_name,
-                subtotal=_money_str(inv.subtotal),
-                tax=_money_str(inv.tax),
-                total=_money_str(inv.total),
-                currency=inv.currency,
-                fields=inv.fields,
-                confidence=inv.confidence,
-                overrides=inv.overrides,
-                warnings=inv.warnings,
-                needs_review=inv.needs_review,
-                line_items=[
-                    LineItemOut(
-                        id=li.id,
-                        line_no=li.line_no,
-                        description=li.description,
-                        quantity=str(li.quantity) if li.quantity is not None else None,
-                        unit_price=_money_str(li.unit_price),
-                        amount=_money_str(li.amount),
-                    )
-                    for li in sorted(inv.line_items, key=lambda x: x.line_no)
-                ],
-                validation_errors=[ValidationErrorOut.model_validate(ve) for ve in inv.validation_errors],
-                corrections=[CorrectionOut.model_validate(c) for c in inv.corrections],
-            )
-            for inv in invoices
-        ],
+        invoices=[_invoice_to_out(inv) for inv in invoices],
         spreadsheet_rows=[
             SpreadsheetRowOut(
                 id=r.id,
@@ -432,3 +437,159 @@ def document_file(
             detail={"code": "FILE_MISSING", "message": "Stored file not found", "details": None},
         )
     return FileResponse(path=path, media_type=doc.mime_type, filename=doc.filename)
+
+
+PATCHABLE_INVOICE_FIELDS = (
+    "invoice_number",
+    "invoice_date",
+    "supplier_name",
+    "customer_name",
+    "subtotal",
+    "tax",
+    "total",
+    "currency",
+)
+
+
+@app.patch("/invoices/{invoice_id}", response_model=InvoiceOut)
+def patch_invoice(
+    invoice_id: str,
+    payload: InvoicePatchRequest,
+    _api_key: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> InvoiceOut:
+    inv = db.scalars(
+        select(Invoice)
+        .where(Invoice.id == invoice_id)
+        .options(
+            selectinload(Invoice.line_items),
+            selectinload(Invoice.validation_errors),
+            selectinload(Invoice.corrections),
+        )
+    ).first()
+    if inv is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Invoice not found", "details": None},
+        )
+
+    updates = payload.model_dump(exclude_unset=True, exclude={"corrected_by"})
+    overrides = dict(inv.overrides or {})
+    fields = dict(inv.fields or {})
+    eff = effective_invoice_values(inv)
+
+    for field_name, new_val in updates.items():
+        if field_name not in PATCHABLE_INVOICE_FIELDS:
+            continue
+        old_val = eff.get(field_name)
+        old_str = str(old_val) if old_val is not None else None
+        new_str = str(new_val) if new_val is not None else None
+        if old_str != new_str:
+            db.add(
+                Correction(
+                    invoice_id=inv.id,
+                    field=field_name,
+                    old_value=old_str,
+                    new_value=new_str,
+                    corrected_by=payload.corrected_by,
+                )
+            )
+        overrides[field_name] = new_val
+        f_entry = dict(fields.get(field_name) or {})
+        f_entry["value"] = new_val
+        f_entry["manually_corrected"] = True
+        fields[field_name] = f_entry
+
+    inv.overrides = overrides
+    inv.fields = fields
+    db.commit()
+    db.refresh(inv)
+
+    persist_validation(inv, db, settings)
+    doc = db.get(Document, inv.document_id)
+    if doc is not None:
+        all_invs = db.scalars(select(Invoice).where(Invoice.document_id == doc.id)).all()
+        doc.needs_review = any(i.needs_review for i in all_invs)
+        db.commit()
+
+    inv_refreshed = db.scalars(
+        select(Invoice)
+        .where(Invoice.id == invoice_id)
+        .options(
+            selectinload(Invoice.line_items),
+            selectinload(Invoice.validation_errors),
+            selectinload(Invoice.corrections),
+        )
+    ).one()
+    return _invoice_to_out(inv_refreshed)
+
+
+@app.post("/documents/{document_id}/reprocess", response_model=DocumentStatusResponse)
+def reprocess_document(
+    document_id: str,
+    discard_corrections: bool = Query(default=False),
+    _api_key: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+) -> DocumentStatusResponse:
+    doc = db.get(Document, document_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Document not found", "details": None},
+        )
+    if discard_corrections:
+        invs = db.scalars(select(Invoice).where(Invoice.document_id == doc.id)).all()
+        for inv in invs:
+            inv.overrides = {}
+
+    doc.status = "queued"
+    doc.stage = "uploaded"
+    doc.error = None
+    doc.reprocess_count += 1
+    db.commit()
+
+    process_document.delay(doc.id)
+    db.refresh(doc)
+    return DocumentStatusResponse(
+        id=doc.id,
+        filename=doc.filename,
+        status=doc.status,
+        stage=doc.stage,
+        needs_review=doc.needs_review,
+        pages_total=doc.pages_total,
+        pages_done=doc.pages_done,
+        error=doc.error,
+        updated_at=doc.updated_at,
+    )
+
+
+@app.get("/search")
+def search(
+    q: str = Query(..., min_length=1),
+    semantic: bool = Query(default=False),
+    supplier: str | None = None,
+    invoice_number: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
+    total_min: float | None = None,
+    total_max: float | None = None,
+    _api_key: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    results = search_documents(
+        db=db,
+        settings=settings,
+        q=q,
+        semantic=semantic,
+        supplier=supplier,
+        invoice_number=invoice_number,
+        date_from=date_from,
+        date_to=date_to,
+        status_filter=status_filter,
+        total_min=total_min,
+        total_max=total_max,
+    )
+    return {"query": q, "semantic": semantic, "items": results}
