@@ -165,6 +165,29 @@ SMOKE OK
 - **Known gaps**: Evaluation ran with `LLM_MODE=fake` and Tesseract fallback on CPU (documented in `docs/EVALUATION.md` Limitations and `docs/KNOWN_ISSUES.md`).
 - **Next**: Phase 8 — Complete documentation (`README.md`, `docs/ARCHITECTURE.md`, `docs/PROMPTS.md`, `docs/AI_DISCLOSURE.md`, `docs/DEMO_SCRIPT.md`, `docs/DECISIONS.md`, `docs/KNOWN_ISSUES.md`), ruff cleanup, and final verification.
 
+## Phase 8: Final Documentation & Verification
+- **Done**:
+  - Wrote `README.md`, `docs/ARCHITECTURE.md` (Mermaid system, state machine, sequence, ERD), `docs/PROMPTS.md`, `docs/AI_DISCLOSURE.md`, and `docs/DEMO_SCRIPT.md`.
+  - Verified `make test | tee docs/TEST_RESULTS.txt`, `make smoke`, and `frontend` `tsc --noEmit && vite build`.
+- **Command output**:
+```text
+$ make test | tee docs/TEST_RESULTS.txt
+21 passed, 6 warnings in 4.85s (86% coverage)
+
+$ make smoke
+Uploaded 3 files: ['be9986ed-e7d9-448b-aa27-a6fcf9b6c9db', '4a90c814-3d7b-406e-858c-004be122a170', 'e44f01f1-b442-446c-a44f-b30185a1314c']
+Documents in DB: 3
+SMOKE OK
+
+$ cd frontend && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build
+✓ 74 modules transformed.
+dist/assets/index-D9wYscVS.js  276.87 kB │ gzip: 86.14 kB
+✓ built in 834ms
+```
+- **Known gaps**: See `docs/KNOWN_ISSUES.md` (host lacks Docker, Postgres, Redis, and Ollama; `git push` requires interactive/SSH credentials).
+- **Next**: Complete (Phase 9 OXR optional).
+
+
 
 
 
