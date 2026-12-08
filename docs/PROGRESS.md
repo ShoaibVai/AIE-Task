@@ -144,6 +144,28 @@ SMOKE OK
 - **Known gaps**: None for Phase 6.
 - **Next**: Phase 7 — Synthetic dataset generator (`scripts/generate_dataset.py`), evaluation runner (`scripts/evaluate.py` -> `docs/EVALUATION.md`), performance run, and additional tests.
 
+## Phase 7: Dataset, Evaluation, Performance Run & Failure Tests
+- **Done**:
+  - Implemented `scripts/generate_dataset.py` (seeded, deterministic `dev` = 23 files, `test` = 42 files including 4+1 unseen layouts, multi-invoice PDF, scanned PDFs, degraded PNG/JPG/TIFF, XLSX/CSV with cross-check mismatches/extra rows, broken/adversarial cases, 300-page large PDF).
+  - Implemented `scripts/evaluate.py` generating `docs/EVALUATION.md` with git SHA, timestamp, hardware, per-field accuracy/wrong/abstention/hallucination, line-item P/R/F1, validation catch rate, cross-check P/R, latency by file type & per-page, and limitations.
+  - Added `tests/test_phase7_failures.py` (LLM timeout -> fail -> reprocess, OCR crash -> fail).
+  - Saved `make test` output to `docs/TEST_RESULTS.txt`.
+- **Command output**:
+```text
+$ make seed && make eval
+Generated dataset: dev=23 files, test=42 files
+Wrote docs/EVALUATION.md
+
+$ make test | tee docs/TEST_RESULTS.txt
+21 passed, 6 warnings in 4.60s (86% coverage)
+
+$ make smoke
+SMOKE OK
+```
+- **Known gaps**: Evaluation ran with `LLM_MODE=fake` and Tesseract fallback on CPU (documented in `docs/EVALUATION.md` Limitations and `docs/KNOWN_ISSUES.md`).
+- **Next**: Phase 8 — Complete documentation (`README.md`, `docs/ARCHITECTURE.md`, `docs/PROMPTS.md`, `docs/AI_DISCLOSURE.md`, `docs/DEMO_SCRIPT.md`, `docs/DECISIONS.md`, `docs/KNOWN_ISSUES.md`), ruff cleanup, and final verification.
+
+
 
 
 
