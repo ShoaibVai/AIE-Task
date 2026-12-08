@@ -10,6 +10,7 @@ __pycache__/
 htmlcov/
 data/
 models/
+.run/
 node_modules
 node_modules/
 frontend/node_modules
