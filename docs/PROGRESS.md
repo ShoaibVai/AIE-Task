@@ -41,3 +41,23 @@ SMOKE OK
 - **Known gaps**: `/mnt/Abyss` is mounted `noexec` so `.venv/bin/ruff` cannot execute directly from the venv; `mypy==2.4.1` segfaulted on Python 3.11.16.
 - **Next**: Phase 2 — PDF, OCR, and spreadsheet pipelines, image preprocessing, page progress, Permanent vs Transient errors.
 
+## Phase 2: PDF, OCR, and Spreadsheet Pipelines
+- **Done**:
+  - Implemented `app/ocr.py` (`OcrEngine`, `PaddleOcrEngine`, `TesseractOcrEngine`, `preprocess_image_for_ocr` with OpenCV + Pillow/NumPy fallback).
+  - Implemented `app/pipelines.py` (PDF native-text vs 200 DPI grayscale OCR, password/corrupt PDF permanent errors, multi-frame TIFF/image OCR, XLSX/XLS/CSV multi-sheet, merged-cell forward-fill, header detection, empty sheet skip logging, column synonyms).
+  - Wired `app/worker.py` to execute parsing stages idempotently and record `processing_history`.
+  - Added `tests/test_phase2_pipelines.py` (5 new tests).
+- **Command output**:
+```text
+$ make test
+12 passed, 6 warnings in 2.47s (85% coverage)
+
+$ make smoke
+Uploaded 3 files: ['f0b0458a-f0e6-4cef-94a8-be9a15d086e3', '20de8d97-d9f0-4855-a058-be9a15d086e3', 'b19bae09-4f0b-4563-b169-88fc7154a7be']
+Documents in DB: 3
+SMOKE OK
+```
+- **Known gaps**: None for Phase 2.
+- **Next**: Phase 3 — Segmentation, LLM extraction, grounding, validation, `needs_review`.
+
+

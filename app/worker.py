@@ -11,6 +11,13 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_session_factory
 from app.models import Document, ProcessingHistory
+from app.ocr import get_ocr_engine
+from app.pipelines import (
+    PermanentPipelineError,
+    parse_image_document,
+    parse_pdf_document,
+    parse_spreadsheet_document,
+)
 
 settings = get_settings()
 
@@ -85,11 +92,31 @@ def process_document(self: Any, document_id: str) -> dict[str, Any]:
         doc.status = "processing"
         db.commit()
 
-        # Phase 1 skeleton: record uploaded -> completed transition;
-        # Phases 2-6 will plug in parse, segment, extract, ground, validate, embed, cross_check.
-        elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        doc.stage = "parsed"
-        record_history(db, document_id, "parsed", "ok", elapsed_ms, attempt=attempt)
+        # Stage 1: Parse (PDF / Image / Spreadsheet)
+        if doc.stage in ("uploaded", "failed"):
+            stage_t0 = time.perf_counter()
+            try:
+                if doc.file_type == "pdf":
+                    parse_pdf_document(doc, db, settings, get_ocr_engine(settings.ocr_engine))
+                elif doc.file_type in ("jpeg", "png", "tiff"):
+                    parse_image_document(doc, db, settings, get_ocr_engine(settings.ocr_engine))
+                elif doc.file_type in ("xlsx", "xls", "csv"):
+                    parse_spreadsheet_document(doc, db, settings)
+                else:
+                    raise PermanentProcessingError(f"Unsupported file_type: {doc.file_type}")
+            except PermanentPipelineError as exc:
+                raise PermanentProcessingError(str(exc)) from exc
+
+            doc.stage = "parsed"
+            db.commit()
+            record_history(
+                db,
+                document_id,
+                "parsed",
+                "ok",
+                int((time.perf_counter() - stage_t0) * 1000),
+                attempt=attempt,
+            )
 
         doc.status = "completed"
         doc.stage = "completed"
