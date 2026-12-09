@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import os
 from collections.abc import Generator
 from pathlib import Path
 
@@ -29,6 +28,8 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Path,
     monkeypatch.setenv("API_KEY", "test-api-key")
     monkeypatch.setenv("CELERY_TASK_ALWAYS_EAGER", "true")
     monkeypatch.setenv("LLM_MODE", "fake")
+    monkeypatch.setenv("OCR_ENGINE", "tesseract")
+    monkeypatch.setenv("OCR_SPACE_API_KEY", "")
     monkeypatch.setenv("RATE_LIMIT_GENERAL_PER_MIN", "600")
     monkeypatch.setenv("RATE_LIMIT_UPLOAD_PER_MIN", "30")
 

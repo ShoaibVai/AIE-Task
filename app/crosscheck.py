@@ -143,51 +143,64 @@ def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
             db.add(cc)
             results.append(cc)
 
-    # 2. PDF vs Spreadsheet: invoice <-> spreadsheet_row
+    # 2. PDF vs Spreadsheet: invoice <-> spreadsheet_row (per spreadsheet document)
     if rows:
+        rows_by_doc: dict[str, list[SpreadsheetRow]] = {}
+        for row in rows:
+            rows_by_doc.setdefault(row.document_id, []).append(row)
+
         matched_row_ids: set[str] = set()
         for inv in invoices:
             l_eff = effective_invoice_values(inv)
             l_num = _norm_str(l_eff["invoice_number"])
-            matched_row: SpreadsheetRow | None = None
-            match_key = ""
+            matched_any_sheet = False
 
-            for row in rows:
-                r_num = _norm_str(row.invoice_number)
-                if l_num and r_num and l_num == r_num:
-                    matched_row = row
-                    match_key = f"invoice_number:{l_eff['invoice_number']}"
-                    break
+            for doc_rows in rows_by_doc.values():
+                matched_row: SpreadsheetRow | None = None
+                match_key = ""
 
-            if matched_row is None:
-                for row in rows:
-                    if row.id in matched_row_ids:
-                        continue
-                    if _fuzzy_supplier_match(l_eff["supplier_name"], row.supplier) and _within_tol(
-                        l_eff["total"], row.total, pct
-                    ):
+                for row in doc_rows:
+                    r_num = _norm_str(row.invoice_number)
+                    if l_num and r_num and l_num == r_num:
                         matched_row = row
-                        match_key = f"supplier_total:{l_eff['supplier_name']}:{l_eff['total']}"
+                        match_key = f"invoice_number:{l_eff['invoice_number']}"
                         break
 
-            if matched_row is not None:
-                matched_row_ids.add(matched_row.id)
-                diffs = _compare_fields(
-                    l_eff, matched_row.supplier, matched_row.invoice_date, matched_row.total, pct
-                )
-                cc = CrossCheck(
-                    pair_type="invoice_vs_spreadsheet",
-                    left_document_id=inv.document_id,
-                    left_invoice_id=inv.id,
-                    right_document_id=matched_row.document_id,
-                    right_row_id=matched_row.id,
-                    match_key=match_key,
-                    status="mismatched" if diffs else "matched",
-                    diffs=diffs,
-                )
-                db.add(cc)
-                results.append(cc)
-            else:
+                if matched_row is None:
+                    for row in doc_rows:
+                        if row.id in matched_row_ids:
+                            continue
+                        if _fuzzy_supplier_match(
+                            l_eff["supplier_name"], row.supplier
+                        ) and _within_tol(l_eff["total"], row.total, pct):
+                            matched_row = row
+                            match_key = f"supplier_total:{l_eff['supplier_name']}:{l_eff['total']}"
+                            break
+
+                if matched_row is not None:
+                    matched_any_sheet = True
+                    matched_row_ids.add(matched_row.id)
+                    diffs = _compare_fields(
+                        l_eff,
+                        matched_row.supplier,
+                        matched_row.invoice_date,
+                        matched_row.total,
+                        pct,
+                    )
+                    cc = CrossCheck(
+                        pair_type="invoice_vs_spreadsheet",
+                        left_document_id=inv.document_id,
+                        left_invoice_id=inv.id,
+                        right_document_id=matched_row.document_id,
+                        right_row_id=matched_row.id,
+                        match_key=match_key,
+                        status="mismatched" if diffs else "matched",
+                        diffs=diffs,
+                    )
+                    db.add(cc)
+                    results.append(cc)
+
+            if not matched_any_sheet:
                 cc = CrossCheck(
                     pair_type="invoice_vs_spreadsheet",
                     left_document_id=inv.document_id,

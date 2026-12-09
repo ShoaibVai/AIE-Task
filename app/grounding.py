@@ -22,7 +22,9 @@ CURRENCY_SYMBOLS_UNAMBIGUOUS = {
 }
 ISO_CURRENCIES = {"USD", "EUR", "GBP", "INR", "BDT", "CAD", "AUD", "JPY", "CHF", "CNY"}
 
-NUM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9.])[-+]?\d[\d,]*(?:\.\d+)?(?![A-Za-z0-9.])")
+NUM_TOKEN_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9.\-])[-+]?|(?<=[A-Z]{3}))\d[\d,]*(?:\.\d+)?(?![0-9]|\.\d)"
+)
 DATE_TOKEN_RE = re.compile(
     r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})\b"
 )
@@ -77,13 +79,26 @@ def _snippet_around(text: str, start: int, end: int) -> str:
     return text[lo:hi].replace("\n", " ").strip()[:200]
 
 
+def _extract_source_span(raw_target: str, source_line: str) -> str:
+    """Extract the matched span directly from source_line per Rule R2."""
+    norm_line = normalize_unicode_digits(source_line)
+    norm_target = normalize_unicode_digits(raw_target.strip())
+    aln = fuzz.partial_ratio_alignment(norm_target.casefold(), norm_line.casefold())
+    if aln is not None and aln.dest_end > aln.dest_start:
+        span = source_line[aln.dest_start : aln.dest_end].strip(" \t:;,.|")
+        if span:
+            return span[:200]
+    return source_line.strip()[:200]
+
+
 def ground_text_field(
     raw_val: Any, pages: list[Page], warnings: list[str], field_name: str
 ) -> GroundedField:
     if raw_val is None or str(raw_val).strip() == "":
         return GroundedField(value=None, confidence=0.0, source_page=None, source_snippet=None)
 
-    target_norm = normalize_text(str(raw_val))
+    raw_str = str(raw_val).strip()
+    target_norm = normalize_text(raw_str)
     if not target_norm:
         return GroundedField(value=None, confidence=0.0, source_page=None, source_snippet=None)
 
@@ -95,15 +110,16 @@ def ground_text_field(
             for line in p.text.splitlines():
                 if target_norm in normalize_text(line):
                     snippet = line.strip()[:200]
-                    # Extract matched portion from original line if possible
+                    matched_span = _extract_source_span(raw_str, line)
                     return GroundedField(
-                        value=str(raw_val).strip(),
+                        value=matched_span,
                         confidence=round(min(p.ocr_confidence, 1.0), 4),
                         source_page=p.page_no,
                         source_snippet=snippet,
                     )
+            matched_span = _extract_source_span(raw_str, p.text)
             return GroundedField(
-                value=str(raw_val).strip(),
+                value=matched_span,
                 confidence=round(min(p.ocr_confidence, 1.0), 4),
                 source_page=p.page_no,
                 source_snippet=p.text[:200],
@@ -127,8 +143,9 @@ def ground_text_field(
                 best_line = line.strip()
 
     if best_page is not None and best_ratio >= 0.85:
+        matched_span = _extract_source_span(raw_str, best_line)
         return GroundedField(
-            value=best_line[:200],
+            value=matched_span,
             confidence=round(min(best_page.ocr_confidence, best_ratio), 4),
             source_page=best_page.page_no,
             source_snippet=best_line[:200],
@@ -169,7 +186,8 @@ def _parse_iso_date(raw: Any) -> dt.date | None:
         parsed = pd.to_datetime(str(raw).strip(), errors="coerce")
         if pd.isna(parsed):
             return None
-        return parsed.date()
+        res_date = parsed.date()
+        return res_date if isinstance(res_date, dt.date) else None
     except Exception:
         return None
 

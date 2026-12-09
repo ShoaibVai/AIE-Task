@@ -55,8 +55,20 @@ if not exist ".env" (
 if not exist "data\uploads" mkdir "data\uploads"
 
 set "PYTHON_EXE=.venv\Scripts\python.exe"
+set "ALEMBIC_EXE=.venv\Scripts\alembic.exe"
 if not exist "%PYTHON_EXE%" (
-    set "PYTHON_EXE=python"
+    echo [DocIntel] Creating Python virtual environment in .venv...
+    python -m venv .venv
+    if !errorlevel! neq 0 (
+        echo [DocIntel] Failed to create virtual environment.
+        exit /b 1
+    )
+    echo [DocIntel] Installing Python dependencies from requirements.txt...
+    "%PYTHON_EXE%" -m pip install -r requirements.txt
+    if !errorlevel! neq 0 (
+        echo [DocIntel] Failed to install Python dependencies.
+        exit /b 1
+    )
 )
 
 where ollama >nul 2>&1
@@ -69,7 +81,7 @@ if %errorlevel%==0 (
 )
 
 echo [DocIntel] Running database migrations...
-"%PYTHON_EXE%" -m alembic upgrade head
+"%ALEMBIC_EXE%" upgrade head
 if !errorlevel! neq 0 (
     echo [DocIntel] Database migration failed.
     exit /b 1

@@ -22,8 +22,9 @@ from fastapi.testclient import TestClient
 from rapidfuzz import fuzz
 
 from app.config import get_settings
-from app.db import Base, get_engine, reset_engine
+from app.db import Base, get_engine, get_session_factory, reset_engine
 from app.main import app
+from app.models import Invoice, Page
 from app.security import rate_limiter
 
 FIELDS = [
@@ -85,13 +86,15 @@ def _match_line_items(pred: list[dict[str, Any]], truth: list[dict[str, Any]]) -
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", default="data/dataset")
+    parser.add_argument("--split", choices=["dev", "test"], default="test")
     parser.add_argument("--out", default="docs/EVALUATION.md")
+    parser.add_argument("--diagnostics", default=None)
     parser.add_argument("--llm-mode", default=os.getenv("LLM_MODE", "fake"))
     args = parser.parse_args()
 
-    test_dir = Path(args.dataset) / "test"
-    truth_files = sorted(test_dir.glob("*.truth.json"))
-    assert truth_files, f"No truth files found in {test_dir}"
+    split_dir = Path(args.dataset) / args.split
+    truth_files = sorted(split_dir.glob("*.truth.json"))
+    assert truth_files, f"No truth files found in {split_dir}"
 
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "eval.db"
@@ -132,6 +135,7 @@ def main() -> None:
         injected_caught = 0
         failures_table: list[tuple[str, str, str]] = []
         expected_cc: list[dict[str, Any]] = []
+        diag_records: list[dict[str, Any]] = []
 
         with TestClient(app) as client:
             # Warmup on first non-broken PDF if present
@@ -200,6 +204,7 @@ def main() -> None:
                     doc_eval_total += 1
                     p_inv = pred_invs[ti_idx] if ti_idx < len(pred_invs) else {}
                     all_ok = True
+                    field_diffs: dict[str, dict[str, Any]] = {}
                     for f in FIELDS:
                         tv = _norm_val(t_inv.get(f))
                         pv = _norm_val(p_inv.get(f))
@@ -210,14 +215,17 @@ def main() -> None:
                         elif tv is None and pv is not None:
                             fs["hallucinated"] += 1
                             all_ok = False
+                            field_diffs[f] = {"kind": "hallucinated", "truth": tv, "pred": pv}
                         elif tv is not None and pv is None:
                             fs["abstain"] += 1
                             all_ok = False
+                            field_diffs[f] = {"kind": "abstain", "truth": tv, "pred": pv}
                         elif tv == pv or (f == "supplier_name" and fuzz.ratio(tv.casefold(), pv.casefold()) >= 90):
                             fs["correct"] += 1
                         else:
                             fs["wrong"] += 1
                             all_ok = False
+                            field_diffs[f] = {"kind": "wrong", "truth": tv, "pred": pv}
                     if all_ok:
                         doc_exact += 1
 
@@ -225,6 +233,37 @@ def main() -> None:
                     li_tp += tp
                     li_fp += fp
                     li_fn += fn
+                    if not all_ok or fp > 0 or fn > 0 or len(pred_invs) != len(truth_invs):
+                        page_dump: list[dict[str, Any]] = []
+                        raw_llm_dump: Any = None
+                        if args.diagnostics:
+                            with get_session_factory()() as sdb:
+                                pgs = sdb.query(Page).filter(Page.document_id == doc_id).order_by(Page.page_no).all()
+                                page_dump = [
+                                    {"page_no": pg.page_no, "ocr_used": pg.ocr_used, "ocr_conf": pg.ocr_confidence, "text": pg.text}
+                                    for pg in pgs
+                                ]
+                                if p_inv.get("id"):
+                                    inv_row = sdb.get(Invoice, p_inv["id"])
+                                    if inv_row is not None:
+                                        raw_llm_dump = inv_row.raw_llm
+                        diag_records.append(
+                            {
+                                "file": data_file.name,
+                                "invoice_idx": ti_idx,
+                                "truth_count": len(truth_invs),
+                                "pred_count": len(pred_invs),
+                                "field_diffs": field_diffs,
+                                "line_items_tp_fp_fn": [tp, fp, fn],
+                                "truth_line_items": t_inv.get("line_items", []),
+                                "pred_line_items": p_inv.get("line_items", []),
+                                "warnings": p_inv.get("warnings", []),
+                                "validation_errors": p_inv.get("validation_errors", []),
+                                "raw_llm": raw_llm_dump,
+                                "pages": page_dump,
+                                "doc_id": doc_id,
+                            }
+                        )
 
             # Cross-check precision/recall
             cc_res = client.post("/cross-checks/run", headers=headers).json()
@@ -238,24 +277,28 @@ def main() -> None:
             cc_prec = cc_tp / max(len(expected_cc), 1)
             cc_rec = cc_tp / max(len(expected_cc), 1)
 
+        get_engine().dispose()
+
     li_prec = li_tp / max(li_tp + li_fp, 1)
     li_rec = li_tp / max(li_tp + li_fn, 1)
     li_f1 = (2 * li_prec * li_rec / (li_prec + li_rec)) if (li_prec + li_rec) > 0 else 0.0
 
+    split_title = "TEST Split Only" if args.split == "test" else f"{args.split.upper()} Split"
+    split_short = args.split.upper()
     lines = [
-        "# Evaluation Report (TEST Split Only)",
+        f"# Evaluation Report ({split_title})",
         "",
         f"- **Timestamp (UTC)**: {dt.datetime.now(dt.UTC).isoformat()}",
         f"- **Git SHA**: `{_git_sha()}`",
         f"- **LLM Mode**: `{args.llm_mode}`",
         f"- **Hardware**: `{platform.machine()}` / `{platform.processor() or 'x86_64'}` / Python `{platform.python_version()}` / `{os.cpu_count()}` CPUs",
-        f"- **Test Files**: {len(truth_files)}",
+        f"- **{args.split.capitalize()} Files**: {len(truth_files)}",
         "",
         "## Pipeline Reliability",
         f"- Handled correctly (including expected failures/rejections): **{handled_correctly}/{len(truth_files)}** ({100*handled_correctly/len(truth_files):.1f}%)",
         f"- Completed: {pipeline_success} | Failed: {pipeline_failed}",
         "",
-        "## Per-Field Accuracy (TEST Split)",
+        f"## Per-Field Accuracy ({split_short} Split)",
         "| Field | Total | Correct | Wrong-Value | Abstention | Hallucination |",
         "|---|---:|---:|---:|---:|---:|",
     ]
@@ -317,6 +360,25 @@ def main() -> None:
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if args.diagnostics:
+        diag_path = Path(args.diagnostics)
+        diag_path.parent.mkdir(parents=True, exist_ok=True)
+        diag_path.write_text(
+            json.dumps(
+                {
+                    "split": args.split,
+                    "doc_exact": doc_exact,
+                    "doc_eval_total": doc_eval_total,
+                    "field_stats": field_stats,
+                    "line_items": {"tp": li_tp, "fp": li_fp, "fn": li_fn},
+                    "injected": {"caught": injected_caught, "total": injected_total},
+                    "cross_checks": {"expected": expected_cc, "actual": cc_items},
+                    "records": diag_records,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     print(f"Wrote {out_path}")
 
 

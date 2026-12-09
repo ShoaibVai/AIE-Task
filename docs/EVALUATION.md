@@ -1,9 +1,9 @@
 # Evaluation Report (TEST Split Only)
 
-- **Timestamp (UTC)**: 2026-12-08T16:42:50.706456+00:00
-- **Git SHA**: `231addb`
+- **Timestamp (UTC)**: 2026-12-09T09:26:56.168416+00:00
+- **Git SHA**: `955201d`
 - **LLM Mode**: `fake`
-- **Hardware**: `x86_64` / `x86_64` / Python `3.11.16` / `12` CPUs
+- **Hardware**: `AMD64` / `AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD` / Python `3.12.10` / `16` CPUs
 - **Test Files**: 42
 
 ## Pipeline Reliability
@@ -13,33 +13,33 @@
 ## Per-Field Accuracy (TEST Split)
 | Field | Total | Correct | Wrong-Value | Abstention | Hallucination |
 |---|---:|---:|---:|---:|---:|
-| `invoice_number` | 40 | 85.0% | 0.0% | 15.0% | 0.0% |
-| `invoice_date` | 40 | 90.0% | 0.0% | 10.0% | 0.0% |
-| `supplier_name` | 40 | 75.0% | 12.5% | 12.5% | 0.0% |
-| `customer_name` | 40 | 72.5% | 0.0% | 27.5% | 0.0% |
-| `subtotal` | 40 | 85.0% | 0.0% | 15.0% | 0.0% |
-| `tax` | 40 | 67.5% | 2.5% | 30.0% | 0.0% |
-| `total` | 40 | 82.5% | 0.0% | 17.5% | 0.0% |
-| `currency` | 40 | 92.5% | 0.0% | 7.5% | 0.0% |
+| `invoice_number` | 40 | 97.5% | 0.0% | 2.5% | 0.0% |
+| `invoice_date` | 40 | 100.0% | 0.0% | 0.0% | 0.0% |
+| `supplier_name` | 40 | 100.0% | 0.0% | 0.0% | 0.0% |
+| `customer_name` | 40 | 82.5% | 2.5% | 15.0% | 0.0% |
+| `subtotal` | 40 | 95.0% | 2.5% | 2.5% | 0.0% |
+| `tax` | 40 | 95.0% | 2.5% | 2.5% | 0.0% |
+| `total` | 40 | 97.5% | 0.0% | 2.5% | 0.0% |
+| `currency` | 40 | 100.0% | 0.0% | 0.0% | 0.0% |
 
 ## Document & Line-Item Metrics
-- Overall document exact-match accuracy: **16/40** (40.0%)
-- Line-item Precision: **1.000**, Recall: **0.875**, F1: **0.933** (TP=84, FP=0, FN=12)
+- Overall document exact-match accuracy: **32/40** (80.0%)
+- Line-item Precision: **0.989**, Recall: **0.979**, F1: **0.984** (TP=94, FP=1, FN=2)
 - Validation catch rate on injected errors: **6/6** (100.0%)
-- Cross-check (`invoice_vs_spreadsheet`) Precision: **1.000**, Recall: **1.000** (total cross-checks=39)
+- Cross-check (`invoice_vs_spreadsheet`) Precision: **1.000**, Recall: **1.000** (total cross-checks=42)
 
 ## Latency (Warmup Excluded)
 | File Type | Count | Avg (s) | P95 (s) |
 |---|---:|---:|---:|
-| `csv` | 1 | 0.018 | 0.018 |
-| `jpg` | 1 | 0.411 | 0.411 |
-| `pdf` | 35 | 0.151 | 1.343 |
-| `png` | 1 | 0.500 | 0.500 |
-| `tiff` | 1 | 0.409 | 0.409 |
-| `unknown` | 1 | 0.003 | 0.003 |
-| `xlsx` | 1 | 0.020 | 0.020 |
+| `csv` | 1 | 0.149 | 0.149 |
+| `jpg` | 1 | 0.761 | 0.761 |
+| `pdf` | 35 | 0.347 | 0.923 |
+| `png` | 1 | 0.899 | 0.899 |
+| `tiff` | 1 | 0.869 | 0.869 |
+| `unknown` | 1 | 0.007 | 0.007 |
+| `xlsx` | 1 | 0.140 | 0.140 |
 
-Per-page avg: **0.1591s** | p95: **1.3433s**
+Per-page avg: **0.2781s** | p95: **0.8989s**
 
 ## Failure Analysis
 | File | Expected | Actual |

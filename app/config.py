@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b-instruct"
     embed_model: str = "nomic-embed-text"
     llm_mode: str = "ollama"  # ollama | fake
-    ocr_engine: str = "oxr"  # paddle | tesseract | oxr
+    ocr_engine: str = "ocrspace"  # ocrspace | oxr | paddle | tesseract
+    ocr_space_api_key: str = ""
     oxr_model_path: str = "./models/OXR-1.0"
     oxr_max_new_tokens: int = 2048
 

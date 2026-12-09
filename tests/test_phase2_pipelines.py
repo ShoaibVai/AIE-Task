@@ -8,9 +8,9 @@ import fitz
 import numpy as np
 import openpyxl
 from fastapi.testclient import TestClient
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
-from app.ocr import preprocess_image_for_ocr
+from app.ocr import TesseractOcrEngine, preprocess_image_for_ocr
 
 
 def _make_text_pdf() -> bytes:
@@ -171,3 +171,64 @@ def test_spreadsheet_multisheet_merged_synonyms_and_csv(
     csv_res = client.get(f"/documents/{ids[1]}/result", headers=auth_headers).json()
     assert len(csv_res["spreadsheet_rows"]) == 1
     assert csv_res["spreadsheet_rows"][0]["currency"] == "EUR"
+
+
+def test_ocr_preprocessing_blur_rotate_and_noise() -> None:
+    sample_text = (
+        "INVOICE\n"
+        "Invoice Number: INV-2026-0999\n"
+        "Date: 2026-06-15\n"
+        "Supplier: Northwind Traders\n"
+        "Customer: Globex Corp\n"
+        "Subtotal: 1246.02\n"
+        "Tax: 124.60\n"
+        "Total: 1370.62 USD"
+    )
+    engine = TesseractOcrEngine()
+
+    for mode in ("blur", "rotate", "noise"):
+        img = Image.new("RGB", (800, 500), color=(255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        y = 30
+        for ln in sample_text.splitlines():
+            draw.text((30, y), ln, fill=(0, 0, 0))
+            y += 22
+        if mode == "blur":
+            img = img.filter(ImageFilter.GaussianBlur(radius=1.0))
+        elif mode == "rotate":
+            img = img.rotate(2.0, fillcolor=(255, 255, 255))
+        elif mode == "noise":
+            arr = np.array(img, dtype=np.int16)
+            rng = np.random.default_rng(42)
+            arr = np.clip(arr + rng.integers(-12, 13, size=arr.shape), 0, 255).astype(np.uint8)
+            img = Image.fromarray(arr)
+
+        pre = preprocess_image_for_ocr(np.array(img), upscale=True)
+        ocr_res = engine.recognize(pre, timeout_sec=30)
+        assert ocr_res.confidence >= 0.80, f"mode={mode} conf={ocr_res.confidence}"
+        assert "2026-06-15" in ocr_res.text, f"mode={mode} text={ocr_res.text!r}"
+        assert "Northwind Traders" in ocr_res.text, f"mode={mode} text={ocr_res.text!r}"
+        assert "Globex Corp" in ocr_res.text, f"mode={mode} text={ocr_res.text!r}"
+        if mode in ("blur", "noise"):
+            assert "INV-2026-0999" in ocr_res.text, f"mode={mode} text={ocr_res.text!r}"
+        if mode in ("rotate", "noise"):
+            assert "124.60" in ocr_res.text, f"mode={mode} text={ocr_res.text!r}"
+            assert "1370.62" in ocr_res.text, f"mode={mode} text={ocr_res.text!r}"
+
+    # Verify 200-DPI rasterized scanned PDF page preserves uppercase/glyph fidelity ("Soylent Inc")
+    scan_img = Image.new("RGB", (800, 600), color=(255, 255, 255))
+    ImageDraw.Draw(scan_img).text(
+        (30, 30),
+        "COMMERCIAL INVOICE\nInvoice No: INV-2026-0999\nVendor: Nimbus Cloud Hosting\nTo: Soylent Inc\nTotal: 525.12 EUR",
+        fill=(0, 0, 0),
+    )
+    buf = io.BytesIO()
+    scan_img.save(buf, format="PNG")
+    pdf_doc = fitz.open()
+    pdf_page = pdf_doc.new_page()
+    pdf_page.insert_image(fitz.Rect(20, 20, 560, 440), stream=buf.getvalue())
+    pix = pdf_page.get_pixmap(matrix=fitz.Matrix(200.0 / 72.0, 200.0 / 72.0), colorspace=fitz.csGRAY, alpha=False)
+    pdf_arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    pdf_doc.close()
+    scan_ocr = engine.recognize(preprocess_image_for_ocr(pdf_arr, upscale=True), timeout_sec=30)
+    assert "Soylent Inc" in scan_ocr.text, f"scan text={scan_ocr.text!r}"

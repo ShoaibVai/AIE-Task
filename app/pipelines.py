@@ -132,7 +132,7 @@ def parse_pdf_document(
             else:
                 pix = page.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
                 img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
-                pre = preprocess_image_for_ocr(img)
+                pre = preprocess_image_for_ocr(img, upscale=True)
                 res = ocr_engine.recognize(pre, timeout_sec=settings.ocr_timeout_sec)
                 _upsert_page(
                     db,
@@ -175,7 +175,7 @@ def parse_image_document(
     for idx, frame in enumerate(frames):
         rgb = frame.convert("RGB")
         arr = np.array(rgb)
-        pre = preprocess_image_for_ocr(arr)
+        pre = preprocess_image_for_ocr(arr, upscale=True)
         res = ocr_engine.recognize(pre, timeout_sec=settings.ocr_timeout_sec)
         _upsert_page(
             db,
@@ -245,7 +245,8 @@ def _parse_date(val: Any) -> dt.date | None:
         parsed = pd.to_datetime(str(val).strip(), errors="coerce")
         if pd.isna(parsed):
             return None
-        return parsed.date()
+        res_date = parsed.date()
+        return res_date if isinstance(res_date, dt.date) else None
     except Exception:
         return None
 

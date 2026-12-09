@@ -79,3 +79,37 @@ def test_cross_verification_invoice_receipt_and_spreadsheet(
     assert statuses[("invoice_vs_spreadsheet", "invoice_number:INV-M2")]["diffs"][0]["field"] == "total"
     assert statuses[("invoice_vs_spreadsheet", "invoice:INV-MISS")]["status"] == "unmatched"
     assert statuses[("invoice_vs_spreadsheet", "spreadsheet_row:INV-EXTRA")]["status"] == "unmatched"
+
+
+def test_cross_verification_across_multiple_spreadsheets_no_false_extra_row(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    inv1 = _make_pdf(
+        "INVOICE\nInvoice Number: INV-M1\nDate: 2026-11-01\n"
+        "Supplier: Acme Corp\nSubtotal: 100.00\nTax: 0.00\nTotal: 100.00 USD\n"
+    )
+    csv_ledger = b"invoice_number,supplier,date,total,currency\nINV-M1,Acme Corp,2026-11-01,100.00,USD\n"
+
+    up = client.post(
+        "/documents",
+        files=[
+            ("files", ("inv1.pdf", inv1, "application/pdf")),
+            ("files", ("ledger.xlsx", _make_ledger_xlsx(), "application/octet-stream")),
+            ("files", ("ledger.csv", csv_ledger, "text/csv")),
+        ],
+        headers=auth_headers,
+    )
+    assert up.status_code == 202
+
+    client.post("/cross-checks/run", headers=auth_headers)
+    cc_items = client.get("/cross-checks", headers=auth_headers).json()["items"]
+
+    # INV-M1 appears in both ledger.xlsx and ledger.csv -> both rows must match, zero false extra_row
+    m1_matches = [
+        c for c in cc_items if c["match_key"] == "invoice_number:INV-M1" and c["status"] == "matched"
+    ]
+    assert len(m1_matches) == 2
+    false_extra = [
+        c for c in cc_items if c["match_key"] == "spreadsheet_row:INV-M1"
+    ]
+    assert false_extra == []

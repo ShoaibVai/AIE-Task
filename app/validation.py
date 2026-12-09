@@ -184,13 +184,14 @@ def run_validation_rules(
                     )
                 )
 
-    # V7: duplicate across documents (warning)
+    # V7: duplicate across documents of the same doc_kind (warning)
     sup = vals.get("supplier_name")
     inv_no = vals.get("invoice_number")
     if sup and inv_no:
         dup = db.scalars(
             select(Invoice).where(
                 Invoice.document_id != invoice.document_id,
+                Invoice.doc_kind == invoice.doc_kind,
                 Invoice.supplier_name == sup,
                 Invoice.invoice_number == inv_no,
             )
@@ -201,13 +202,14 @@ def run_validation_rules(
                     rule="V7",
                     severity="warning",
                     field="invoice_number",
-                    message=f"Duplicate invoice {inv_no} for {sup} (linked document {dup.document_id})",
+                    message=f"Duplicate {invoice.doc_kind} {inv_no} for {sup} (linked document {dup.document_id})",
                 )
             )
     elif sup and inv_date and total is not None:
         dup2 = db.scalars(
             select(Invoice).where(
                 Invoice.document_id != invoice.document_id,
+                Invoice.doc_kind == invoice.doc_kind,
                 Invoice.supplier_name == sup,
                 Invoice.invoice_date == inv_date,
                 Invoice.total == total,
@@ -219,7 +221,7 @@ def run_validation_rules(
                     rule="V7",
                     severity="warning",
                     field="total",
-                    message=f"Potential duplicate invoice for {sup} on {inv_date} (linked document {dup2.document_id})",
+                    message=f"Potential duplicate {invoice.doc_kind} for {sup} on {inv_date} (linked document {dup2.document_id})",
                 )
             )
 
