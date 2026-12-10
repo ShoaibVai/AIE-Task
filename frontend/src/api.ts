@@ -1,26 +1,11 @@
-declare global {
-  interface Window {
-    caredocDesktop?: {
-      apiUrl?: string;
-      apiKey?: string;
-      platform?: string;
-      version?: string;
-    };
-  }
-}
+import { getApiConfig as getRuntimeApiConfig } from "./lib/runtimeConfig";
 
 const STORAGE_URL_KEY = "caredoc_api_url";
 const STORAGE_KEY_KEY = "caredoc_api_key";
 
 export function getApiConfig(): { apiUrl: string; apiKey: string } {
-  const defaultUrl =
-    window.caredocDesktop?.apiUrl ||
-    import.meta.env.VITE_API_URL ||
-    "http://127.0.0.1:8000";
-  const defaultKey =
-    window.caredocDesktop?.apiKey ||
-    import.meta.env.VITE_API_KEY ||
-    "dev-secret-key-change-me";
+  // Desktop injection / Vite env fallbacks live in lib/runtimeConfig.
+  const { apiUrl: defaultUrl, apiKey: defaultKey } = getRuntimeApiConfig();
 
   try {
     const savedUrl = localStorage.getItem(STORAGE_URL_KEY);
