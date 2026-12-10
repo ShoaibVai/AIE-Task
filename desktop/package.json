@@ -1,17 +1,23 @@
-{
+﻿{
   "name": "caredoc-desktop",
-  "version": "1.0.0",
-  "description": "CareDoc — Clinical Document Intelligence & Care Operations Platform",
+  "version": "1.1.0",
+  "description": "CareDoc â€” Clinical Document Intelligence & Care Operations Platform",
   "author": "CareDoc Health Operations",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win nsis portable",
-    "build:linux": "electron-builder --linux dir && python scripts/build_appimage.py"
+    "build:win": "npm run build:backend && electron-builder --win nsis portable",
+    "build:linux": "npm run build:backend && electron-builder --linux AppImage",
+    "build:mac": "npm run build:backend && electron-builder --mac dmg zip",
+    "build:backend": "node scripts/prepare-backend.js",
+    "postinstall": "electron-builder install-app-deps"
   },
   "devDependencies": {
     "electron": "^35.1.5",
     "electron-builder": "^26.0.12"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
   },
   "build": {
     "appId": "health.caredoc.desktop",
@@ -22,25 +28,37 @@
     "files": [
       "main.js",
       "preload.js",
+      "backend-bridge.js",
       "web/**/*",
       "assets/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "resources-backend/${os}-${arch}",
+        "to": "backend",
+        "filter": ["**/*"]
+      }
+    ],
+    "publish": {
+      "provider": "github",
+      "owner": "ShoaibVai",
+      "repo": "AIE-Task"
+    },
     "win": {
       "icon": "assets/icon.png",
       "target": [
-        {
-          "target": "nsis",
-          "arch": ["x64"]
-        },
-        {
-          "target": "portable",
-          "arch": ["x64"]
-        }
-      ]
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "signingHashAlgorithms": ["sha256"],
+      "signtoolOptions": {
+        "certificateSubjectName": "CareDoc Health Operations"
+      }
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
       "artifactName": "CareDoc-Setup-${version}.exe"
     },
     "portable": {
@@ -49,13 +67,23 @@
     "linux": {
       "icon": "assets/icon.png",
       "category": "Office",
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": ["x64"]
-        }
-      ],
+      "target": [{ "target": "AppImage", "arch": ["x64"] }],
       "artifactName": "CareDoc-${version}-x86_64.AppImage"
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        { "target": "dmg", "arch": ["x64", "arm64"] },
+        { "target": "zip", "arch": ["x64", "arm64"] }
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "entitlements.mac.plist",
+      "notarize": {
+        "teamId": "TEAM_ID_PLACEHOLDER"
+      },
+      "artifactName": "CareDoc-${version}-${arch}.dmg"
     }
   }
 }
