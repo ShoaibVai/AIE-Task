@@ -24,6 +24,7 @@ ISO_CURRENCIES = {"USD", "EUR", "GBP", "INR", "BDT", "CAD", "AUD", "JPY", "CHF",
 
 NUM_TOKEN_RE = re.compile(
     r"(?:(?<![A-Za-z0-9.\-])[-+]?|(?<=[A-Z]{3}))\d[\d,]*(?:\.\d+)?(?![0-9]|\.\d)"
+    r"|(?<![0-9.\-])\d[\d,]*\.\d+(?![0-9]|\.\d)"
 )
 DATE_TOKEN_RE = re.compile(
     r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})\b"
@@ -91,6 +92,44 @@ def _extract_source_span(raw_target: str, source_line: str) -> str:
     return source_line.strip()[:200]
 
 
+def _span_ocr_confidence(matched_text: str, page: Page, base_conf: float = 1.0) -> float:
+    """Compute span-level OCR confidence using Page.ocr_words when available."""
+    if not page.ocr_words:
+        return round(min(page.ocr_confidence, base_conf), 4)
+
+    tokens = [
+        tok
+        for tok in re.findall(r"[a-z0-9.]+", normalize_unicode_digits(matched_text).casefold())
+        if tok
+    ]
+    if not tokens:
+        return round(min(page.ocr_confidence, base_conf), 4)
+
+    word_confs: dict[str, list[float]] = {}
+    for entry in page.ocr_words:
+        if not isinstance(entry, dict):
+            continue
+        raw_w = str(entry.get("t", "")).casefold()
+        c = float(entry.get("c", page.ocr_confidence))
+        for wt in re.findall(r"[a-z0-9.]+", normalize_unicode_digits(raw_w)):
+            word_confs.setdefault(wt, []).append(c)
+
+    matched_confs: list[float] = []
+    for tok in tokens:
+        if tok in word_confs:
+            matched_confs.append(min(word_confs[tok]))
+        else:
+            # Substring fallback for punctuation-attached tokens (e.g. "$125.00" or "INV-2026:")
+            for wt, cs in word_confs.items():
+                if tok in wt or wt in tok:
+                    matched_confs.append(min(cs))
+                    break
+
+    if not matched_confs:
+        return round(min(page.ocr_confidence, base_conf), 4)
+    return round(min(base_conf, min(matched_confs)), 4)
+
+
 def ground_text_field(
     raw_val: Any, pages: list[Page], warnings: list[str], field_name: str
 ) -> GroundedField:
@@ -113,14 +152,14 @@ def ground_text_field(
                     matched_span = _extract_source_span(raw_str, line)
                     return GroundedField(
                         value=matched_span,
-                        confidence=round(min(p.ocr_confidence, 1.0), 4),
+                        confidence=_span_ocr_confidence(matched_span, p, 1.0),
                         source_page=p.page_no,
                         source_snippet=snippet,
                     )
             matched_span = _extract_source_span(raw_str, p.text)
             return GroundedField(
                 value=matched_span,
-                confidence=round(min(p.ocr_confidence, 1.0), 4),
+                confidence=_span_ocr_confidence(matched_span, p, 1.0),
                 source_page=p.page_no,
                 source_snippet=p.text[:200],
             )
@@ -146,7 +185,7 @@ def ground_text_field(
         matched_span = _extract_source_span(raw_str, best_line)
         return GroundedField(
             value=matched_span,
-            confidence=round(min(best_page.ocr_confidence, best_ratio), 4),
+            confidence=_span_ocr_confidence(matched_span, best_page, best_ratio),
             source_page=best_page.page_no,
             source_snippet=best_line[:200],
         )
@@ -170,7 +209,7 @@ def ground_decimal_field(
                 stored = cand.quantize(Decimal("0.01")) if quantize_two else cand
                 return GroundedField(
                     value=stored,
-                    confidence=round(min(p.ocr_confidence, 1.0), 4),
+                    confidence=_span_ocr_confidence(m.group(0), p, 1.0),
                     source_page=p.page_no,
                     source_snippet=_snippet_around(p.text, m.start(), m.end()),
                 )
@@ -205,7 +244,7 @@ def ground_date_field(
             if cand is not None and cand == target_date:
                 return GroundedField(
                     value=cand,
-                    confidence=round(min(p.ocr_confidence, 1.0), 4),
+                    confidence=_span_ocr_confidence(m.group(0), p, 1.0),
                     source_page=p.page_no,
                     source_snippet=_snippet_around(p.text, m.start(), m.end()),
                 )
@@ -220,8 +259,10 @@ def resolve_currency(
     full_text = "\n".join(p.text for p in pages)
     first_page = pages[0] if pages else None
 
-    # Check explicit ISO code in segment text
-    iso_matches = re.findall(r"\b(USD|EUR|GBP|INR|BDT|CAD|AUD|JPY|CHF|CNY)\b", full_text)
+    # Check explicit ISO code in segment text (allow digit-adjacent tokens like 82.35EUR)
+    iso_matches = re.findall(
+        r"(?<![A-Za-z])(USD|EUR|GBP|INR|BDT|CAD|AUD|JPY|CHF|CNY)(?![A-Za-z])", full_text
+    )
     if raw_currency:
         rc = str(raw_currency).strip().upper()
         if rc in ISO_CURRENCIES and rc in full_text.upper():

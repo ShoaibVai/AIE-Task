@@ -16,7 +16,9 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b-instruct"
     embed_model: str = "nomic-embed-text"
     llm_mode: str = "ollama"  # ollama | fake
-    ocr_engine: str = "ocrspace"  # ocrspace | oxr | paddle | tesseract
+    ocr_engine: str = "ocrspace"  # ocrspace | oxr | paddle | rapidocr | tesseract
+    ocr_escalation_enabled: bool = True
+    ocr_escalation_engine: str = ""  # optional Tier 3 engine override (e.g. oxr, ocrspace, rapidocr)
     ocr_space_api_key: str = ""
     oxr_model_path: str = "./models/OXR-1.0"
     oxr_max_new_tokens: int = 2048

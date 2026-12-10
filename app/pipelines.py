@@ -7,7 +7,7 @@ import datetime as dt
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import fitz
 import numpy as np
@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Document, Page, ProcessingHistory, SpreadsheetRow
-from app.ocr import OcrEngine, preprocess_image_for_ocr
+from app.ocr import OcrEngine, TesseractOcrEngine, preprocess_image_for_ocr
 
 # Column synonym mapping for spreadsheets
 COLUMN_SYNONYMS: dict[str, str] = {
@@ -69,6 +69,7 @@ def _upsert_page(
     text: str,
     ocr_used: bool,
     ocr_confidence: float,
+    ocr_words: list[dict[str, Any]] | None = None,
 ) -> None:
     existing = db.scalars(
         select(Page).where(Page.document_id == document_id, Page.page_no == page_no)
@@ -77,6 +78,7 @@ def _upsert_page(
         existing.text = text
         existing.ocr_used = ocr_used
         existing.ocr_confidence = ocr_confidence
+        existing.ocr_words = ocr_words
     else:
         db.add(
             Page(
@@ -85,6 +87,7 @@ def _upsert_page(
                 text=text,
                 ocr_used=ocr_used,
                 ocr_confidence=ocr_confidence,
+                ocr_words=ocr_words,
             )
         )
 
@@ -116,6 +119,9 @@ def parse_pdf_document(
 
         dpi_scale = 200.0 / 72.0
         matrix = fitz.Matrix(dpi_scale, dpi_scale)
+        ocr_mode: Literal["tesseract", "neural"] = (
+            "tesseract" if isinstance(ocr_engine, TesseractOcrEngine) else "neural"
+        )
 
         for idx in range(page_count):
             page = pdf[idx]
@@ -132,8 +138,11 @@ def parse_pdf_document(
             else:
                 pix = page.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
                 img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
-                pre = preprocess_image_for_ocr(img, upscale=True)
+                pre = preprocess_image_for_ocr(img, upscale=True, mode=ocr_mode)
                 res = ocr_engine.recognize(pre, timeout_sec=settings.ocr_timeout_sec)
+                words_payload = (
+                    [{"t": w, "c": c} for w, c in res.words] if res.words else None
+                )
                 _upsert_page(
                     db,
                     doc.id,
@@ -141,6 +150,7 @@ def parse_pdf_document(
                     res.text,
                     ocr_used=True,
                     ocr_confidence=res.confidence,
+                    ocr_words=words_payload,
                 )
                 del pix, img, pre
             del page
@@ -172,11 +182,15 @@ def parse_image_document(
     doc.pages_done = 0
     db.commit()
 
+    ocr_mode: Literal["tesseract", "neural"] = (
+        "tesseract" if isinstance(ocr_engine, TesseractOcrEngine) else "neural"
+    )
     for idx, frame in enumerate(frames):
         rgb = frame.convert("RGB")
         arr = np.array(rgb)
-        pre = preprocess_image_for_ocr(arr, upscale=True)
+        pre = preprocess_image_for_ocr(arr, upscale=True, mode=ocr_mode)
         res = ocr_engine.recognize(pre, timeout_sec=settings.ocr_timeout_sec)
+        words_payload = [{"t": w, "c": c} for w, c in res.words] if res.words else None
         _upsert_page(
             db,
             doc.id,
@@ -184,6 +198,7 @@ def parse_image_document(
             res.text,
             ocr_used=True,
             ocr_confidence=res.confidence,
+            ocr_words=words_payload,
         )
         doc.pages_done = idx + 1
         db.commit()

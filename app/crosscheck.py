@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from rapidfuzz import fuzz
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -72,9 +72,47 @@ def _compare_fields(
     return diffs
 
 
-def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
-    db.query(CrossCheck).delete()
-    db.flush()
+def _recompute_cross_checks(
+    db: Session,
+    settings: Settings,
+    target_doc_id: str | None = None,
+) -> list[CrossCheck]:
+    if target_doc_id is None:
+        db.query(CrossCheck).delete()
+        db.flush()
+    else:
+        db.query(CrossCheck).filter(
+            or_(
+                CrossCheck.left_document_id == target_doc_id,
+                CrossCheck.right_document_id == target_doc_id,
+                CrossCheck.status == "unmatched",
+            )
+        ).delete(synchronize_session=False)
+        db.flush()
+
+    existing_ccs = (
+        list(db.scalars(select(CrossCheck)).all()) if target_doc_id is not None else []
+    )
+    already_paired_inv_rec: set[tuple[str, str]] = {
+        (cc.left_invoice_id, cc.right_invoice_id)
+        for cc in existing_ccs
+        if cc.pair_type == "invoice_vs_receipt" and cc.left_invoice_id and cc.right_invoice_id
+    }
+    already_paired_inv_row: set[tuple[str, str]] = {
+        (cc.left_invoice_id, cc.right_row_id)
+        for cc in existing_ccs
+        if cc.pair_type == "invoice_vs_spreadsheet" and cc.left_invoice_id and cc.right_row_id
+    }
+    already_matched_rec_ids: set[str] = {
+        cc.right_invoice_id
+        for cc in existing_ccs
+        if cc.pair_type == "invoice_vs_receipt" and cc.right_invoice_id
+    }
+    already_matched_row_ids: set[str] = {
+        cc.right_row_id
+        for cc in existing_ccs
+        if cc.pair_type == "invoice_vs_spreadsheet" and cc.right_row_id
+    }
 
     all_invs = list(db.scalars(select(Invoice)).all())
     invoices = [i for i in all_invs if i.doc_kind == "invoice"]
@@ -82,36 +120,41 @@ def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
     rows = list(db.scalars(select(SpreadsheetRow)).all())
     pct = settings.amount_tolerance_pct
 
+    # Build O(1) invoice_number indexes
+    rec_by_num: dict[str, list[Invoice]] = {}
+    for rec in receipts:
+        r_num = _norm_str(effective_invoice_values(rec)["invoice_number"])
+        if r_num:
+            rec_by_num.setdefault(r_num, []).append(rec)
+
     results: list[CrossCheck] = []
 
     # 1. PDF vs PDF: invoice <-> receipt
-    matched_receipt_ids: set[str] = set()
+    matched_receipt_ids: set[str] = set(already_matched_rec_ids)
     for inv in invoices:
         l_eff = effective_invoice_values(inv)
         l_num = _norm_str(l_eff["invoice_number"])
         matched_rec: Invoice | None = None
         match_key = ""
 
-        for rec in receipts:
-            r_eff = effective_invoice_values(rec)
-            r_num = _norm_str(r_eff["invoice_number"])
-            if l_num and r_num and l_num == r_num:
-                matched_rec = rec
-                match_key = f"invoice_number:{l_eff['invoice_number']}"
-                break
+        if l_num and l_num in rec_by_num:
+            matched_rec = rec_by_num[l_num][0]
+            match_key = f"invoice_number:{l_eff['invoice_number']}"
 
         if matched_rec is None:
             for rec in receipts:
                 r_eff = effective_invoice_values(rec)
-                if _fuzzy_supplier_match(l_eff["supplier_name"], r_eff["supplier_name"]) and _within_tol(
-                    l_eff["total"], r_eff["total"], pct
-                ):
+                if _fuzzy_supplier_match(
+                    l_eff["supplier_name"], r_eff["supplier_name"]
+                ) and _within_tol(l_eff["total"], r_eff["total"], pct):
                     matched_rec = rec
                     match_key = f"supplier_total:{l_eff['supplier_name']}:{l_eff['total']}"
                     break
 
         if matched_rec is not None:
             matched_receipt_ids.add(matched_rec.id)
+            if (inv.id, matched_rec.id) in already_paired_inv_rec:
+                continue
             r_eff = effective_invoice_values(matched_rec)
             diffs = _compare_fields(
                 l_eff, r_eff["supplier_name"], r_eff["invoice_date"], r_eff["total"], pct
@@ -146,25 +189,27 @@ def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
     # 2. PDF vs Spreadsheet: invoice <-> spreadsheet_row (per spreadsheet document)
     if rows:
         rows_by_doc: dict[str, list[SpreadsheetRow]] = {}
+        rows_by_doc_num: dict[str, dict[str, SpreadsheetRow]] = {}
         for row in rows:
             rows_by_doc.setdefault(row.document_id, []).append(row)
+            r_num = _norm_str(row.invoice_number)
+            if r_num:
+                rows_by_doc_num.setdefault(row.document_id, {}).setdefault(r_num, row)
 
-        matched_row_ids: set[str] = set()
+        matched_row_ids: set[str] = set(already_matched_row_ids)
         for inv in invoices:
             l_eff = effective_invoice_values(inv)
             l_num = _norm_str(l_eff["invoice_number"])
             matched_any_sheet = False
 
-            for doc_rows in rows_by_doc.values():
+            for doc_id_key, doc_rows in rows_by_doc.items():
                 matched_row: SpreadsheetRow | None = None
                 match_key = ""
 
-                for row in doc_rows:
-                    r_num = _norm_str(row.invoice_number)
-                    if l_num and r_num and l_num == r_num:
-                        matched_row = row
+                if l_num:
+                    matched_row = rows_by_doc_num.get(doc_id_key, {}).get(l_num)
+                    if matched_row is not None:
                         match_key = f"invoice_number:{l_eff['invoice_number']}"
-                        break
 
                 if matched_row is None:
                     for row in doc_rows:
@@ -180,6 +225,8 @@ def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
                 if matched_row is not None:
                     matched_any_sheet = True
                     matched_row_ids.add(matched_row.id)
+                    if (inv.id, matched_row.id) in already_paired_inv_row:
+                        continue
                     diffs = _compare_fields(
                         l_eff,
                         matched_row.supplier,
@@ -239,3 +286,13 @@ def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
 
     db.commit()
     return results
+
+
+def run_cross_checks_all(db: Session, settings: Settings) -> list[CrossCheck]:
+    return _recompute_cross_checks(db, settings, target_doc_id=None)
+
+
+def run_cross_checks_for_document(
+    db: Session, document_id: str, settings: Settings
+) -> list[CrossCheck]:
+    return _recompute_cross_checks(db, settings, target_doc_id=document_id)

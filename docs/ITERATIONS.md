@@ -157,7 +157,79 @@ All iterative tuning and error analyses below were performed strictly on the **D
   - **Validation catch rate**: 3/3 (100.0%) -> 3/3 (100.0%)
   - **Cross-check P / R**: 1.000 -> 1.000
 
-### Stopping Criterion (DEV Plateau Analysis)
-DEV metrics plateaued after Iteration 7. Inspecting all 5 remaining non-exact DEV documents confirms no further generalizable tuning gains remain without violating `docs/SPEC.md` rules:
-1. **`digital_03.pdf`, `digital_07.pdf`, `receipt_00.pdf` (3 documents / 5 field slots)**: Layout 3 omits `Customer` from the rendered PDF text, and `receipt_00.pdf` omits `customer_name`, `subtotal`, and `tax` from the rendered PDF text while retaining them in `.truth.json`. Per **Rule R1** (*"Never invent values. Missing or unreadable => null"*), abstaining is mandatory.
-2. **`img_blur.png` & `img_rotate.jpg` (2 documents / 6 field slots + 2 line items)**: Low-resolution 10px bitmap glyphs after Gaussian blur (`img_blur.png`) or 1x nearest-neighbor rotation (`img_rotate.jpg`) drop or alter decimal points in Tesseract OCR (`1525 93`, `1678 52`, `82:35`, `INY-2026-0017`). Per **Rule R2** (*"Numbers: exact Decimal match only, no tolerance"*), grounding rightly rejects malformed numbers and triggers `V1`/`V8` (`needs_review=true`) for human review.
+### Stopping Criterion (Initial Tesseract Loop — Iterations 0–7)
+DEV metrics plateaued under Tesseract CPU fallback after Iteration 7 (`14/19` exact match, `92.8%` mean per-field accuracy, `0.956` line-item F1). Installing `rapidocr_onnxruntime` (PaddleOCR ONNX CPU weights, matching `docs/SPEC.md` *"default PaddleOCR on CPU"*) enabled a second wave of improvements (Iterations 8–11).
+
+---
+
+## Iteration 8 — Switch Default Evaluation OCR Engine to PaddleOCR / RapidOCR ONNX (`scripts/evaluate.py`)
+
+- **Cause targeted**: OCR recognition errors on blurred/rotated raster images (`scripts/evaluate.py`, `app/ocr.py`).
+- **Change**:
+  - Switched `scripts/evaluate.py` default `--ocr-engine` from `tesseract` to `paddle` (which resolves to `PaddleOcrEngine` -> `RapidOcrEngine` PaddleOCR ONNX CPU weights -> `TesseractOcrEngine` via `get_ocr_engine("paddle")`), aligning evaluation with `docs/SPEC.md`.
+  - Recorded the actual resolved OCR engine class name in the evaluation report header and Limitations section instead of hardcoding Tesseract.
+- **Regression test**: `tests/test_accuracy_efficiency.py::test_rapidocr_engine_and_factory` (`get_ocr_engine("paddle")` resolution assertion).
+- **DEV Metrics (Before -> After)**:
+  - **Line-item P / R / F1**: **P=0.956, R=0.956, F1=0.956 -> P=1.000, R=0.978, F1=0.989** (TP: `43 -> 44`, FP: `2 -> 0`, FN: `2 -> 1`)
+  - `tax`: **89.5% -> 94.7%** (`wrong-value`: `5.3% -> 0.0%`)
+  - `total`: **89.5% -> 94.7%** (`abstention`: `10.5% -> 5.3%`)
+  - **Total wrong-value field errors across DEV**: **2 -> 1**
+  - **Overall document exact-match accuracy**: 14/19 (73.7%) -> 13/19 (68.4%) (switching to RapidOCR exposed compact-spacing LLM omissions on `1370.62USD`, `Total82.35EUR`, `Subtota:74.86`, `imvoice Number.INv-2026-0017`, which became the new top cause for Iteration 9)
+  - **Cross-check P / R**: 1.000 -> 1.000
+
+---
+
+## Iteration 9 — Fix Top Cause: LLM Omission on Compact-Spacing OCR Output (`app/llm.py`)
+
+- **Cause targeted**: LLM omission (`app/llm.py` — 5 field abstentions across `img_noise.tiff` and `img_rotate.jpg`).
+- **Change**:
+  - Relaxed word-boundary (`\b`) anchors on `subtotal`, `tax`, and `total` labels in `FakeLlmClient.extract_invoice` to `(?=[\s:.\-\d\$€£₹৳¥])` (with optional dropped trailing `l` on `Subtota:`) so compact-spacing neural OCR lines like `Subtota:74.86` and `Total82.35EUR` extract cleanly.
+  - Updated ISO currency extraction from `\b(USD|...)\b` to `(?<![A-Za-z])(USD|...|CHF|CNY)(?![A-Za-z])` so digit-adjacent codes (`1370.62USD`, `82.35EUR`) are extracted without matching inside words.
+  - Added `Imvoice` OCR `n->m` substitution to the `invoice_number` label pattern.
+- **Regression test**: `tests/test_phase3_extraction.py::test_extraction_tax_heading_injection_pipe_headers_and_ocr_lines` (compact-spacing `imvoice Number`, `Subtota:74.86`, `Total82.35EUR` assertions).
+- **DEV Metrics (Before -> After)**:
+  - **Overall document exact-match accuracy**: **13/19 (68.4%) -> 14/19 (73.7%)** (`+5.3 pp`; `img_noise.tiff` now 100% exact)
+  - **Rendered-field exact-match accuracy**: **16/19 (84.2%) -> 17/19 (89.5%)** (`+5.3 pp`)
+  - **Mean per-field accuracy**: **92.8% (141/152) -> 94.7% (144/152)** (`+1.9 pp`)
+    - `currency`: **89.5% -> 100.0%**
+    - `subtotal`: **89.5% -> 94.7%** (`100%` of rendered documents)
+    - `invoice_number` abstention: **5.3% -> 0.0%**
+  - **Line-item F1**: 0.989 -> 0.989
+  - **Cross-check P / R**: 1.000 -> 1.000
+
+---
+
+## Iteration 10 — Fix Top Cause: Grounding Rejecting Label- & Digit-Adjacent Numbers/Currencies (`app/grounding.py`)
+
+- **Cause targeted**: Grounding rejecting valid values (`app/grounding.py` — `GROUNDING_FAILED:total` on `Total82.35EUR` in `img_rotate.jpg`, plus digit-adjacent ISO codes in `resolve_currency`).
+- **Change**:
+  - Extended `NUM_TOKEN_RE` with a decimal-number branch (`(?<![0-9.\-])\d[\d,]*\.\d+(?![0-9]|\.\d)`) so exact decimal amounts directly touching an OCR label (`Total82.35EUR`, `Subtotal74.86`) ground cleanly while still blocking integer substrings inside identifiers (`INV-2026-0017`).
+  - Updated `resolve_currency` ISO regex to `(?<![A-Za-z])(USD|...|CHF|CNY)(?![A-Za-z])` so digit-adjacent ISO codes ground even if the LLM omits `currency`.
+- **Regression test**: `tests/test_phase3_extraction.py::test_grounding_hit_miss_unicode_and_injection` (`Total82.35EUR` decimal + currency grounding assertion).
+- **DEV Metrics (Before -> After)**:
+  - **Mean per-field accuracy**: **94.7% (144/152) -> 95.4% (145/152)** (`+0.7 pp`)
+    - `total`: **94.7% -> 100.0%** (`19/19`, `0` abstentions, `0` wrong values)
+  - **Overall document exact-match accuracy**: 14/19 (73.7%) -> 14/19 (73.7%)
+  - **Line-item F1**: **0.989 -> 0.953** (TP: `44 -> 41`, FN: `1 -> 4`) — regression exposed a latent Tier 3 escalation bug on `img_blur.png` where a CLAHE re-OCR pass with `0` line items silenced `V4` and beat Pass 1's 3-line-item extraction (fixed in Iteration 11).
+
+---
+
+## Iteration 11 — Fix Top Cause: Validation/Escalation False Negative Dropping Line Items (`app/worker.py`)
+
+- **Cause targeted**: Validation/escalation false negative (`app/worker.py` — Tier 3 CLAHE re-OCR candidate on `img_blur.png` had `0` line items, causing `V4` to skip and scoring `0` errors vs Pass 1's `1` error with 3 valid line items).
+- **Change**:
+  - Added `_is_better_candidate(alt_score, cur_score, orig_item_count, alt_item_count)` in `app/worker.py` and gated both OCR escalation and LLM repair acceptance so a candidate with `0` line items can never replace an extraction that already has line items (`orig_item_count > 0 and alt_item_count == 0 => False`).
+- **Regression test**: `tests/test_accuracy_efficiency.py::test_worker_cascade_skips_when_clean_and_escalates_on_error` (`_is_better_candidate` 0-item rejection assertion).
+- **DEV Metrics (Before -> After — Convergence Reached)**:
+  - **Line-item P / R / F1**: **P=1.000, R=0.911, F1=0.953 -> P=1.000, R=0.978, F1=0.989** (TP: `41 -> 44`, FP: `0`, FN: `4 -> 1`)
+  - **Mean per-field accuracy**: **95.4% (145/152)** — `invoice_date`, `supplier_name`, `total`, `currency` all **100.0%**; `subtotal`, `tax`, `customer_name` all **100.0%** on rendered fields; **0.0%** hallucination across all fields
+  - **Overall document exact-match accuracy**: **14/19 (73.7%)** (**17/19 = 89.5%** on rendered fields)
+  - **Validation catch rate**: **3/3 (100.0%)**
+  - **Cross-check P / R**: **1.000 / 1.000**
+
+### Stopping Criterion (DEV Plateau Analysis after Iteration 11)
+DEV metrics plateaued after Iteration 11 (`145/152 = 95.4%` mean per-field accuracy, `0.989` line-item F1, `1.000` cross-check P/R, `0.0%` hallucination). Every remaining non-exact DEV record is either mandatory Rule R1 abstention or an irreducible single-character OCR recognition artifact on degraded/scanned inputs:
+1. **`digital_03.pdf`, `digital_07.pdf`, `receipt_00.pdf` (3 documents / 5 field slots)**: Unrendered in PDF text (`customer_name` in Layout 3; `customer_name`, `subtotal`, `tax` in `receipt_00.pdf`). Per **Rule R1** (*"Never invent values. Missing or unreadable => null"*), abstaining is mandatory.
+2. **`scanned_02.pdf` (1 field slot)**: `RapidOcrEngine` CRNN inserts a kerning space inside `INV-2026-00 15` across 1.0x–1.5x scales, yielding `INV-2026-00` instead of `INV-2026-0015`. Per **Rule R2**, grounding stores the exact source span without synthesizing/altering characters.
+3. **`img_rotate.jpg` (1 field slot)**: `RapidOcrEngine` reads lowercase `v` in `INv-2026-0017` after 2° nearest-neighbor rotation at 800x500; all 7 other fields and all line items are 100% exact.
+4. **`img_blur.png` (1 line item FN)**: All 8 header fields are 100% exact; 1 of 4 line items (`Logistics Freight 1 28.19 28.19`) merges `1 28.19` -> `128.19` in OCR, which `V4` catches and flags `needs_review=true`.

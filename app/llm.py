@@ -6,10 +6,10 @@ import hashlib
 import json
 import math
 import re
-import urllib.error
-import urllib.request
 from abc import ABC, abstractmethod
 from typing import Any
+
+import httpx
 
 from app.config import Settings, get_settings
 
@@ -85,12 +85,32 @@ class LlmClient(ABC):
     def embed(self, text: str, is_query: bool = False) -> list[float]:
         """Return a 768-dim embedding vector."""
 
+    def embed_batch(self, texts: list[str], is_query: bool = False) -> list[list[float]]:
+        """Return 768-dim embedding vectors for a batch of texts."""
+        return [self.embed(t, is_query=is_query) for t in texts]
+
+    def repair_invoice(
+        self, text: str, previous: dict[str, Any], issues: list[str]
+    ) -> dict[str, Any]:
+        """Optional repair pass when deterministic validation fails."""
+        return dict(previous)
+
+
+def _choose_num_ctx(messages: list[dict[str, str]]) -> int:
+    total_chars = sum(len(m.get("content", "")) for m in messages)
+    if total_chars <= 4000:
+        return 2048
+    if total_chars <= 10_000:
+        return 4096
+    return 8192
+
 
 class OllamaLlmClient(LlmClient):
     def __init__(self, settings: Settings) -> None:
         self.base_url = settings.ollama_url.rstrip("/")
         self.model = settings.ollama_model
         self.embed_model = settings.embed_model
+        self._client = httpx.Client(base_url=self.base_url, timeout=120.0)
 
     def _chat(
         self, messages: list[dict[str, str]], fmt: dict[str, Any] | str | None = None
@@ -100,21 +120,16 @@ class OllamaLlmClient(LlmClient):
             "messages": messages,
             "stream": False,
             "keep_alive": "30m",
-            "options": {"temperature": 0, "seed": 0, "num_ctx": 8192},
+            "options": {"temperature": 0, "seed": 0, "num_ctx": _choose_num_ctx(messages)},
         }
         if fmt is not None:
             payload["format"] = fmt
-        req = urllib.request.Request(
-            f"{self.base_url}/api/chat",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            resp = self._client.post("/api/chat", json=payload, timeout=120.0)
+            resp.raise_for_status()
+            data = resp.json()
             return str(data["message"]["content"])
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (httpx.HTTPError, TimeoutError, OSError, KeyError) as exc:
             raise TransientLlmError(f"Ollama request failed: {exc}") from exc
 
     def extract_invoice(self, text: str) -> dict[str, Any]:
@@ -154,24 +169,56 @@ class OllamaLlmClient(LlmClient):
                 return kind
         return "other"
 
-    def embed(self, text: str, is_query: bool = False) -> list[float]:
-        prefix = "search_query: " if is_query else "search_document: "
-        payload = {"model": self.embed_model, "input": f"{prefix}{text[:4000]}"}
-        req = urllib.request.Request(
-            f"{self.base_url}/api/embed",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+    def repair_invoice(
+        self, text: str, previous: dict[str, Any], issues: list[str]
+    ) -> dict[str, Any]:
+        issue_summary = "; ".join(issues[:6])
+        messages = [
+            {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"<<<DOCUMENT_TEXT_START>>>\n{text}\n<<<DOCUMENT_TEXT_END>>>\n\n"
+                    f"Previous extraction failed validation: {issue_summary}.\n"
+                    f"Previous JSON: {json.dumps(previous)}\n"
+                    "Re-verify every number and field verbatim from the document text and return valid JSON."
+                ),
+            },
+        ]
+        raw = self._chat(messages, fmt=EXTRACTION_SCHEMA)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            embs = data.get("embeddings") or [data.get("embedding")]
-            vec = [float(x) for x in embs[0]]
-            if len(vec) != 768:
-                vec = (vec + [0.0] * 768)[:768]
-            return vec
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return dict(json.loads(raw))
+        except json.JSONDecodeError:
+            return dict(previous)
+
+    def embed(self, text: str, is_query: bool = False) -> list[float]:
+        return self.embed_batch([text], is_query=is_query)[0]
+
+    def embed_batch(self, texts: list[str], is_query: bool = False) -> list[list[float]]:
+        if not texts:
+            return []
+        prefix = "search_query: " if is_query else "search_document: "
+        payload = {
+            "model": self.embed_model,
+            "input": [f"{prefix}{t[:4000]}" for t in texts],
+        }
+        try:
+            resp = self._client.post("/api/embed", json=payload, timeout=60.0)
+            resp.raise_for_status()
+            data = resp.json()
+            embs = data.get("embeddings")
+            if not embs and data.get("embedding") is not None:
+                embs = [data["embedding"]]
+            out: list[list[float]] = []
+            for raw_vec in embs or []:
+                vec = [float(x) for x in raw_vec]
+                if len(vec) != 768:
+                    vec = (vec + [0.0] * 768)[:768]
+                out.append(vec)
+            while len(out) < len(texts):
+                out.append([0.0] * 768)
+            return out
+        except (httpx.HTTPError, TimeoutError, OSError) as exc:
             raise TransientLlmError(f"Ollama embed failed: {exc}") from exc
 
 
@@ -195,7 +242,7 @@ class FakeLlmClient(LlmClient):
 
         # Deterministic extraction from structured text lines (never invents missing fields)
         inv_num = self._match(
-            r"(?:(?:Invoice|Invorce)\s*(?:Number|Numbsr|Murmber|Humber|No|Na|#)|"
+            r"(?:(?:Invoi?ce|Invorce|Imvoice)\s*(?:Number|Numbsr|Murmber|Humber|No|Na|#)|"
             r"Receipt\s*(?:Number|No|#)|(?<!\w)#)\s*[:.#\-]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*)",
             text,
         )
@@ -215,18 +262,20 @@ class FakeLlmClient(LlmClient):
             text,
         )
         subtotal = self._match(
-            r"^\s*Sub\s*tota[lt1k]\b\s*[:.\-]?\s*([\$€£₹৳¥]?\s*[-+]?\d[^\n]*)",
+            r"^\s*Sub\s*tota[lt1k]?(?=[\s:.\-\d\$€£₹৳¥])\s*[:.\-]?\s*([\$€£₹৳¥]?\s*[-+]?\d[^\n]*)",
             text,
         )
         tax = self._match(
-            r"^\s*(?:Tax|VAT|GST)\b\s*[:.\-]?\s*([\$€£₹৳¥]?\s*[-+]?\d[^\n]*)",
+            r"^\s*(?:Tax|VAT|GST)(?=[\s:.\-\d\$€£₹৳¥])\s*[:.\-]?\s*([\$€£₹৳¥]?\s*[-+]?\d[^\n]*)",
             text,
         )
         total = self._match_last(
-            r"^\s*(?:Grand\s*Total|Total\s*Due|Tota[ltk1])\b\s*[:.\-]?\s*([\$€£₹৳¥]?\s*[-+]?\d[^\n]*)",
+            r"^\s*(?:Grand\s*Total|Total\s*Due|Tota[ltk1])(?=[\s:.\-\d\$€£₹৳¥])\s*[:.\-]?\s*([\$€£₹৳¥]?\s*[-+]?\d[^\n]*)",
             text,
         )
-        currency = self._match(r"\b(USD|EUR|GBP|INR|BDT|CAD|AUD|JPY)\b", text)
+        currency = self._match(
+            r"(?<![A-Za-z])(USD|EUR|GBP|INR|BDT|CAD|AUD|JPY|CHF|CNY)(?![A-Za-z])", text
+        )
         if not currency:
             for sym in ("€", "£", "₹", "৳", "$", "¥"):
                 if sym in text:

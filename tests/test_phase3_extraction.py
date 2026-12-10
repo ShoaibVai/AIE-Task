@@ -130,6 +130,32 @@ def test_grounding_hit_miss_unicode_and_injection() -> None:
     assert g3["customer_name"] == "Globex Corp"
     assert g3["total"] == Decimal("1250.50")
 
+    # Label-adjacent decimal and digit-adjacent ISO currency (e.g. "Total82.35EUR")
+    page_compact = Page(
+        document_id="d3",
+        page_no=1,
+        ocr_used=True,
+        ocr_confidence=0.95,
+        text="INVOICE #INV-79\nSupplier: Acme Ltd\nTotal82.35EUR\n",
+    )
+    g4 = ground_extraction(
+        {
+            "invoice_number": "INV-79",
+            "invoice_date": None,
+            "supplier_name": "Acme Ltd",
+            "customer_name": None,
+            "subtotal": None,
+            "tax": None,
+            "total": "82.35EUR",
+            "currency": None,
+            "line_items": [],
+        },
+        [page_compact],
+    )
+    assert g4["total"] == Decimal("82.35")
+    assert g4["currency"] == "EUR"
+    assert "GROUNDING_FAILED:total" not in g4["warnings"]
+
 
 def test_currency_ambiguous_dollar_without_iso() -> None:
     page = Page(
@@ -296,3 +322,20 @@ def test_extraction_tax_heading_injection_pipe_headers_and_ocr_lines() -> None:
     )
     raw_to = llm.extract_invoice(ocr_to_text)
     assert raw_to["customer_name"] == "Soylent Inc"
+
+    # Compact-spacing OCR lines without spaces around labels/currency (e.g. RapidOCR)
+    ocr_compact_text = (
+        "INVOICE\n"
+        "imvoice Number.INV-2026-0017\n"
+        "Date:2026-08-03\n"
+        "Supplier. Acme Industrial Ltd\n"
+        "Customer. Initech LLC\n"
+        "Subtota:74.86\n"
+        "Tax: 7.49\n"
+        "Total82.35EUR\n"
+    )
+    raw_compact = llm.extract_invoice(ocr_compact_text)
+    assert raw_compact["invoice_number"] == "INV-2026-0017"
+    assert raw_compact["subtotal"] == "74.86"
+    assert raw_compact["total"] == "82.35EUR"
+    assert raw_compact["currency"] == "EUR"

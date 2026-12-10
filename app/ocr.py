@@ -6,9 +6,9 @@ import io
 import logging
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -29,6 +29,7 @@ except Exception:
 class OcrResult:
     text: str
     confidence: float
+    words: list[tuple[str, float]] = field(default_factory=list)
 
 
 class OcrEngine(ABC):
@@ -66,14 +67,52 @@ def _estimate_skew_angle(gray: np.ndarray) -> float:
     return float(np.median(angles))
 
 
-def preprocess_image_for_ocr(image: np.ndarray, upscale: bool = False) -> np.ndarray:
-    """Gray -> denoise -> deskew -> adaptive threshold."""
+def preprocess_image_for_ocr(
+    image: np.ndarray,
+    upscale: bool = False,
+    mode: Literal["tesseract", "neural"] = "tesseract",
+    variant: str = "default",
+) -> np.ndarray:
+    """Preprocess image for OCR (engine-aware: neural engines avoid hard binarization)."""
     if HAS_CV2 and cv2 is not None:
         if image.ndim == 3:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         else:
             gray = image.copy()
 
+        if mode == "neural":
+            work = image.copy()
+            if upscale:
+                h0, w0 = work.shape[:2]
+                min_side = min(h0, w0)
+                if min_side < 1600:
+                    scale = min(2.5, 1600.0 / max(min_side, 1))
+                    work = cv2.resize(
+                        work,
+                        (int(round(w0 * scale)), int(round(h0 * scale))),
+                        interpolation=cv2.INTER_CUBIC,
+                    )
+                    gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY) if work.ndim == 3 else work
+            angle = _estimate_skew_angle(gray)
+            if 0.8 < abs(angle) < 15.0:
+                h, w = work.shape[:2]
+                mat = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
+                border_val: Any = (255, 255, 255) if work.ndim == 3 else 255
+                work = cv2.warpAffine(
+                    work,
+                    mat,
+                    (w, h),
+                    flags=cv2.INTER_CUBIC,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=border_val,
+                )
+            if variant == "clahe":
+                g = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY) if work.ndim == 3 else work
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                return np.asarray(clahe.apply(g), dtype=np.uint8)
+            return work
+
+        # Tesseract mode: denoise and deskew
         bg = gray[gray > 215]
         bg_std = float(bg.std()) if len(bg) > 100 else 0.0
         if bg_std > 2.2 or not upscale:
@@ -110,6 +149,12 @@ def preprocess_image_for_ocr(image: np.ndarray, upscale: bool = False) -> np.nda
                 borderValue=255,
             )
 
+        if variant in ("clahe", "soft_grayscale"):
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            enhanced = clahe.apply(denoised)
+            blurred = cv2.GaussianBlur(enhanced, (0, 0), sigmaX=1.5)
+            return np.asarray(cv2.addWeighted(enhanced, 1.5, blurred, -0.5, 0), dtype=np.uint8)
+
         if upscale:
             sig = max(1.5, 0.9 * applied_scale)
             blurred = cv2.GaussianBlur(denoised, (0, 0), sigmaX=sig)
@@ -130,6 +175,8 @@ def preprocess_image_for_ocr(image: np.ndarray, upscale: bool = False) -> np.nda
     # Pillow + NumPy fallback when OpenCV shared library cannot load on host
     pil_img = Image.fromarray(image).convert("L").filter(ImageFilter.MedianFilter(size=3))
     arr = np.asarray(pil_img, dtype=np.uint8)
+    if mode == "neural":
+        return arr
     mean_val = float(arr.mean())
     thresh_val = max(80, min(200, int(mean_val * 0.85)))
     return np.where(arr > thresh_val, np.uint8(255), np.uint8(0))
@@ -147,13 +194,50 @@ class PaddleOcrEngine(OcrEngine):
         result = self._ocr.ocr(image, cls=True)
         lines: list[str] = []
         scores: list[float] = []
+        words: list[tuple[str, float]] = []
         for block in result or []:
             for item in block or []:
                 if len(item) >= 2 and isinstance(item[1], (list, tuple)):
-                    lines.append(str(item[1][0]))
-                    scores.append(float(item[1][1]))
+                    line_txt = str(item[1][0])
+                    score = float(item[1][1])
+                    lines.append(line_txt)
+                    scores.append(score)
+                    for tok in line_txt.split():
+                        words.append((tok, round(score, 4)))
         mean_conf = sum(scores) / len(scores) if scores else 0.0
-        return OcrResult(text="\n".join(lines), confidence=round(mean_conf, 4))
+        return OcrResult(text="\n".join(lines), confidence=round(mean_conf, 4), words=words)
+
+
+class RapidOcrEngine(OcrEngine):
+    """Lightweight CPU ONNX OCR engine using PaddleOCR weights via rapidocr_onnxruntime."""
+
+    def __init__(self) -> None:
+        from rapidocr_onnxruntime import RapidOCR
+
+        self._ocr = RapidOCR()
+
+    def recognize(self, image: np.ndarray, timeout_sec: int = 60) -> OcrResult:
+        result, _ = self._ocr(image)
+        if not result:
+            return OcrResult(text="", confidence=0.0, words=[])
+        lines: list[str] = []
+        scores: list[float] = []
+        words: list[tuple[str, float]] = []
+        for item in result:
+            if len(item) >= 3:
+                line_txt = str(item[1]).strip()
+                score = float(item[2])
+                if line_txt:
+                    lines.append(line_txt)
+                    scores.append(score)
+                    for tok in line_txt.split():
+                        words.append((tok, round(max(0.0, min(1.0, score)), 4)))
+        mean_conf = sum(scores) / len(scores) if scores else 0.0
+        return OcrResult(
+            text="\n".join(lines),
+            confidence=round(max(0.0, min(1.0, mean_conf)), 4),
+            words=words,
+        )
 
 
 class TesseractOcrEngine(OcrEngine):
@@ -179,22 +263,39 @@ class TesseractOcrEngine(OcrEngine):
         data = pytesseract.image_to_data(
             pil_img, config=tess_cfg, output_type=pytesseract.Output.DICT, timeout=timeout_sec
         )
-        words: list[str] = []
+        words: list[tuple[str, float]] = []
         confs: list[float] = []
-        for txt, conf in zip(data.get("text", []), data.get("conf", []), strict=False):
+        line_groups: dict[tuple[int, int, int], list[str]] = {}
+        texts = data.get("text", [])
+        raw_confs = data.get("conf", [])
+        blocks = data.get("block_num", [0] * len(texts))
+        pars = data.get("par_num", [0] * len(texts))
+        line_nums = data.get("line_num", [0] * len(texts))
+
+        for txt, conf, b_num, p_num, l_num in zip(
+            texts, raw_confs, blocks, pars, line_nums, strict=False
+        ):
             t = str(txt).strip()
             try:
                 c = float(conf)
             except (TypeError, ValueError):
                 c = -1.0
             if t and c >= 0:
-                words.append(t)
-                confs.append(c / 100.0)
-        text = pytesseract.image_to_string(pil_img, config=tess_cfg, timeout=timeout_sec).strip()
+                norm_c = max(0.0, min(1.0, c / 100.0))
+                words.append((t, round(norm_c, 4)))
+                confs.append(norm_c)
+                key = (int(b_num), int(p_num), int(l_num))
+                line_groups.setdefault(key, []).append(t)
+
+        text = "\n".join(" ".join(toks) for toks in line_groups.values()).strip()
         mean_conf = sum(confs) / len(confs) if confs else (0.5 if text else 0.0)
         if math.isnan(mean_conf):
             mean_conf = 0.0
-        return OcrResult(text=text, confidence=round(max(0.0, min(1.0, mean_conf)), 4))
+        return OcrResult(
+            text=text,
+            confidence=round(max(0.0, min(1.0, mean_conf)), 4),
+            words=words,
+        )
 
 
 class OxrOcrEngine(OcrEngine):
@@ -369,12 +470,20 @@ def get_ocr_engine(preferred: str = "ocrspace") -> OcrEngine:
         except Exception:
             return None
 
+    def _try_rapidocr() -> OcrEngine | None:
+        try:
+            return RapidOcrEngine()
+        except Exception:
+            return None
+
     if preferred == "ocrspace":
         eng = _try_ocrspace() or _try_oxr() or _try_paddle() or TesseractOcrEngine()
     elif preferred == "oxr":
         eng = _try_oxr() or _try_paddle() or TesseractOcrEngine()
     elif preferred == "paddle":
-        eng = _try_paddle() or TesseractOcrEngine()
+        eng = _try_paddle() or _try_rapidocr() or TesseractOcrEngine()
+    elif preferred == "rapidocr":
+        eng = _try_rapidocr() or _try_paddle() or TesseractOcrEngine()
     else:
         eng = TesseractOcrEngine()
 

@@ -92,6 +92,7 @@ class Page(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ocr_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     ocr_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.99)
+    ocr_words: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONVariant(), nullable=True)
     embedding: Mapped[list[float] | None] = mapped_column(Vector768(), nullable=True)
 
     document: Mapped[Document] = relationship(back_populates="pages")
