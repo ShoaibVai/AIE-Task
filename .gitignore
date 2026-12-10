@@ -22,3 +22,7 @@ release/
 .env
 *.db
 *.sqlite
+
+# build outputs
+build/
+desktop/resources-backend/

@@ -1,0 +1,126 @@
+# CareDoc release pipeline — builds the all-in-one desktop app for
+# Windows, macOS and Linux on every version tag (v*).
+#
+# Stages per OS:
+#   1. Freeze the backend with PyInstaller (packaging/caredoc-backend.spec)
+#   2. Build the frontend (npm ci + npm run build) into desktop/web
+#   3. Package with electron-builder (backend embedded as extraResources)
+#   4. Upload artifacts; publish to the GitHub release when the tag is pushed
+#
+# First releases are unsigned: set the secrets below to enable signing.
+#   Windows: CSC_LINK (pfx, base64) + CSC_KEY_PASSWORD  (ev cert recommended)
+#   macOS:   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+#
+# The frozen backend MUST pass the pytest suite before it is packaged —
+# this is the release gate documented in the Installation Blueprint (M2).
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            build_cmd: npm run build:win
+          - os: macos-latest
+            build_cmd: npm run build:mac -- --arm64 --x64
+          - os: ubuntu-latest
+            build_cmd: npm run build:linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---------- 1. Backend (Python) ----------
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Freeze backend (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File packaging/build-backend.ps1
+
+      - name: Freeze backend (macOS / Linux)
+        if: matrix.os != 'windows-latest'
+        run: |
+          bash packaging/build-backend.sh
+
+      - name: Stage backend bundle for electron-builder
+        if: matrix.os == 'macos-latest'
+        run: |
+          # Build both architectures on macOS runners: x64 on Intel, arm64 on M1
+          node desktop/scripts/prepare-backend.js
+          mv desktop/resources-backend/darwin-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }} \
+             desktop/resources-backend/current
+          echo "macOS builds: run the matrix twice or use pyinstaller --target-arch universal2 (see START-HERE.md)"
+
+      # ---------- 2. Frontend (Node) ----------
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend bundle
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      - name: Copy web bundle into desktop shell
+        shell: bash
+        run: |
+          rm -rf desktop/web
+          cp -r frontend/dist desktop/web
+
+      # ---------- 3. Desktop packaging ----------
+      - name: Install electron toolchain
+        run: |
+          cd desktop
+          npm install
+
+      - name: Package desktop app
+        env:
+          # Windows signing (optional until certificate is procured)
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # macOS notarisation (optional until Apple Developer ID is set up)
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd desktop
+          ${{ matrix.build_cmd }}
+
+      # ---------- 4. Artifacts & release ----------
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caredoc-${{ matrix.os }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+            release/*.AppImage
+          if-no-files-found: warn
+
+      - name: Publish to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF#refs/tags/}" release/* --title "CareDoc ${GITHUB_REF#refs/tags/}" \
+            --generate-notes --draft || gh release upload "${GITHUB_REF#refs/tags/}" release/* --clobber
