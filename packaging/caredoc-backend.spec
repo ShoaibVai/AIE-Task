@@ -45,6 +45,10 @@ hiddenimports = [
     "pgvector",
 ]
 
+# app.worker imports Celery at module level (eager mode still needs it).
+from PyInstaller.utils.hooks import collect_submodules
+hiddenimports += collect_submodules("celery") + collect_submodules("kombu")
+
 a = Analysis(
     [str(ROOT / "backend_entry.py")],
     pathex=[str(ROOT)],
@@ -63,7 +67,7 @@ a = Analysis(
         # Dev-only tooling — never ship inside the user's installer
         "pytest", "coverage", "ruff", "mypy", "tkinter",
         # Server-mode extras not needed in embedded mode
-        "psycopg", "psycopg_binary", "celery",
+        "psycopg", "psycopg_binary",
     ],
     cipher=block_cipher,
     noarchive=False,
