@@ -1,4 +1,4 @@
-# CareDoc model setup helper (Phase 1 quick win) — Windows edition.
+﻿# CareDoc model setup helper (Phase 1 quick win) — Windows edition.
 # Adopts an existing Ollama install or downloads the official installer,
 # then pulls the two required models with resumable retries.
 #

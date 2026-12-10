@@ -19,7 +19,11 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("pages", sa.Column("ocr_words", JSONVariant(), nullable=True))
+    # 0001 uses create_all() with current models, so fresh databases already
+    # have this column; only add it when missing.
+    cols = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("pages")}
+    if "ocr_words" not in cols:
+        op.add_column("pages", sa.Column("ocr_words", JSONVariant(), nullable=True))
 
 
 def downgrade() -> None:
