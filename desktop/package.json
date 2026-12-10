@@ -1,0 +1,61 @@
+{
+  "name": "caredoc-desktop",
+  "version": "1.0.0",
+  "description": "CareDoc — Clinical Document Intelligence & Care Operations Platform",
+  "author": "CareDoc Health Operations",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis portable",
+    "build:linux": "electron-builder --linux dir && python scripts/build_appimage.py"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "health.caredoc.desktop",
+    "productName": "CareDoc",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "web/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "CareDoc-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "CareDoc-Portable-${version}.exe"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Office",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "CareDoc-${version}-x86_64.AppImage"
+    }
+  }
+}

@@ -36,6 +36,11 @@ make eval
 ```
 
 ## Key Features
+- **CareDoc Frontend ("Humanized Operational Trust" UI)**: Complete responsive React + Tailwind CSS v4 application (`frontend/`) combining the 10-section CareDoc landing experience with a live connected Document Intelligence Workspace (Upload & Polling, Grounded Field Inspector, Semantic Search, Cross-Verification, and Backend Telemetry/Settings).
+- **Desktop Builds (Windows `.exe` & Linux `.AppImage`)**: Packaged via Electron (`desktop/`) into `release/`:
+  - Windows Installer: `release/CareDoc-Setup-1.0.0.exe`
+  - Windows Portable: `release/CareDoc-Portable-1.0.0.exe`
+  - Linux AppImage: `release/CareDoc-1.0.0-x86_64.AppImage` (`chmod +x CareDoc-1.0.0-x86_64.AppImage && ./CareDoc-1.0.0-x86_64.AppImage`)
 - **Safe Ingestion**: Magic-byte detection (`libmagic`), streaming upload with SHA-256 deduplication, ZIP-bomb & page-cap guards, `X-API-Key` auth, and sliding-window rate limits.
 - **Multi-Format Pipelines**: Native PDF text vs lazy 200 DPI grayscale OCR (`OcrEngine` with PaddleOCR + Tesseract fallback), OpenCV preprocessing, multi-frame TIFF, multi-sheet XLSX/XLS/CSV with merged-cell forward-fill and column synonyms.
 - **Grounded LLM Extraction**: Untrusted-data delimiters, schema-constrained JSON output (`temperature=0`, `seed=0`, `num_ctx=8192`), deterministic value-from-source grounding, and deterministic confidence `min(ocr_confidence, grounding_score)`.

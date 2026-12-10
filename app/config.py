@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     oxr_max_new_tokens: int = 2048
 
     api_key: str = "dev-secret-key-change-me"
-    cors_origins: str = "http://localhost:5173,http://localhost:3000"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,null"
 
     max_upload_mb: int = 200
     max_upload_files: int = 200

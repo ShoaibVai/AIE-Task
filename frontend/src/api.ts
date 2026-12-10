@@ -1,10 +1,65 @@
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
-const API_KEY = import.meta.env.VITE_API_KEY || "dev-secret-key-change-me";
+declare global {
+  interface Window {
+    caredocDesktop?: {
+      apiUrl?: string;
+      apiKey?: string;
+      platform?: string;
+      version?: string;
+    };
+  }
+}
+
+const STORAGE_URL_KEY = "caredoc_api_url";
+const STORAGE_KEY_KEY = "caredoc_api_key";
+
+export function getApiConfig(): { apiUrl: string; apiKey: string } {
+  const defaultUrl =
+    window.caredocDesktop?.apiUrl ||
+    import.meta.env.VITE_API_URL ||
+    "http://127.0.0.1:8000";
+  const defaultKey =
+    window.caredocDesktop?.apiKey ||
+    import.meta.env.VITE_API_KEY ||
+    "dev-secret-key-change-me";
+
+  try {
+    const savedUrl = localStorage.getItem(STORAGE_URL_KEY);
+    const savedKey = localStorage.getItem(STORAGE_KEY_KEY);
+    return {
+      apiUrl: (savedUrl || defaultUrl).replace(/\/+$/, ""),
+      apiKey: savedKey || defaultKey,
+    };
+  } catch {
+    return {
+      apiUrl: defaultUrl.replace(/\/+$/, ""),
+      apiKey: defaultKey,
+    };
+  }
+}
+
+export function setApiConfig(apiUrl: string, apiKey: string): void {
+  try {
+    localStorage.setItem(STORAGE_URL_KEY, apiUrl.trim().replace(/\/+$/, ""));
+    localStorage.setItem(STORAGE_KEY_KEY, apiKey.trim());
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resetApiConfig(): void {
+  try {
+    localStorage.removeItem(STORAGE_URL_KEY);
+    localStorage.removeItem(STORAGE_KEY_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const { apiUrl, apiKey } = getApiConfig();
   const headers = new Headers(init.headers || {});
-  headers.set("X-API-Key", API_KEY);
-  const res = await fetch(`${API_URL}${path}`, { ...init, headers });
+  headers.set("X-API-Key", apiKey);
+  const res = await fetch(`${apiUrl}${path}`, { ...init, headers });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     throw new Error(errBody?.error?.message || `HTTP ${res.status}`);
@@ -12,13 +67,41 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   return res.json() as Promise<T>;
 }
 
-export async function fetchDocumentBlobUrl(documentId: string): Promise<string> {
-  const res = await fetch(`${API_URL}/documents/${documentId}/file`, {
-    headers: { "X-API-Key": API_KEY },
+export async function fetchDocumentBlobUrl(
+  documentId: string
+): Promise<{ url: string; contentType: string }> {
+  const { apiUrl, apiKey } = getApiConfig();
+  const res = await fetch(`${apiUrl}/documents/${documentId}/file`, {
+    headers: { "X-API-Key": apiKey },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const contentType = res.headers.get("content-type") || "application/octet-stream";
   const blob = await res.blob();
-  return URL.createObjectURL(blob);
+  return { url: URL.createObjectURL(blob), contentType };
+}
+
+export interface HealthResponse {
+  status: "ok" | "degraded";
+  services: {
+    db: string;
+    redis: string;
+    ollama: string;
+  };
+}
+
+export interface MetricsResponse {
+  documents: {
+    total: number;
+    by_status: Record<string, number>;
+  };
+  stages: Record<
+    string,
+    {
+      count: number;
+      avg_ms: number;
+      p95_ms: number;
+    }
+  >;
 }
 
 export interface DocumentSummary {
@@ -120,6 +203,15 @@ export interface DocumentResult {
   }>;
 }
 
+export interface SearchHit {
+  document_id: string;
+  filename: string;
+  status: string;
+  score: number;
+  matched_page: number | null;
+  snippet: string;
+}
+
 export interface CrossCheckOut {
   id: string;
   pair_type: string;
@@ -132,4 +224,11 @@ export interface CrossCheckOut {
   status: string;
   diffs: Array<Record<string, unknown>>;
   created_at: string;
+}
+
+export interface CrossCheckRunResponse {
+  count: number;
+  matched: number;
+  mismatched: number;
+  unmatched: number;
 }
