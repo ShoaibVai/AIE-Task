@@ -260,5 +260,10 @@ sum warnings on the affected documents are genuine consequences of the missing a
 - **Dataset regeneration**: the same seeds and unchanged generator were used; all 42 TEST truth-file
   sizes match the pre-run listing and sampled content is identical. PDF/XLSX container bytes differ
   only in embedded timestamps (the whole-dataset byte hash therefore changes).
+- **Production path verified separately**: the Docker Compose stack (PostgreSQL + pgvector, Redis,
+  real Celery workers, host Ollama) was executed end to end on 2026-12-10 — upload → real worker
+  processing → stored invoice/validation rows → pgvector semantic search → cross-checks — and all
+  seven services reported healthy (`docs/PROGRESS.md` → Phase 10). That run verifies the production
+  path; it does not re-measure the accuracy or latency numbers in this report.
 - **No tuning during evaluation**: prompts, temperatures, seeds, scoring formulas, and generation
   code were not altered to improve scores.

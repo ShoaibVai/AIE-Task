@@ -92,7 +92,9 @@ def main() -> None:
         return
 
     # Self-contained ephemeral uvicorn for environments without docker compose
-    with tempfile.TemporaryDirectory() as tmpdir:
+    # On Windows the SQLite file can stay locked for a moment after the server
+    # exits; cleanup errors should not turn a successful smoke run into a failure.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         env = os.environ.copy()
         env["DATABASE_URL"] = f"sqlite:///{tmpdir}/smoke.db"
         env["UPLOAD_DIR"] = f"{tmpdir}/uploads"

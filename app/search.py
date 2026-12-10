@@ -6,7 +6,8 @@ import math
 from datetime import date
 from typing import Any
 
-from sqlalchemy import or_, select
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import cast, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -88,14 +89,17 @@ def search_documents(
 
         scored_pages: list[tuple[Page, float]] = []
         if dialect == "postgresql":
+            # Page.embedding is a TypeDecorator (Vector768), so pgvector's comparator
+            # is not on the mapped attribute; cast to Vector to expose cosine_distance.
+            emb = cast(Page.embedding, Vector(768))
             stmt = select(
                 Page,
-                (1.0 - Page.embedding.cosine_distance(q_vec)).label("score"),
+                (1.0 - emb.cosine_distance(q_vec)).label("score"),
             ).where(Page.embedding.is_not(None))
             if allowed_ids is not None:
                 stmt = stmt.where(Page.document_id.in_(allowed_ids))
             rows = db.execute(
-                stmt.order_by(Page.embedding.cosine_distance(q_vec)).limit(10)
+                stmt.order_by(emb.cosine_distance(q_vec)).limit(10)
             ).all()
             scored_pages = [(r[0], float(r[1])) for r in rows]
         else:

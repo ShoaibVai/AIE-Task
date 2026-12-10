@@ -12,4 +12,29 @@ In the final held-out TEST evaluation (`docs/EVALUATION.md`, **33/40 = 82.5%** o
 - Per **Rule R1** (*"Never invent values. Missing or unreadable => null, confidence 0"*), the pipeline deliberately abstains (`null`) rather than hallucinating unrendered values, keeping the hallucination rate at **0.0%** across every field.
 
 ## KI-3: Local Host Runtime Services (`Docker`, `PostgreSQL+pgvector`, `Redis`, `Ollama`, Full `PaddleOCR` / `OXR-1.0`)
-- Docker Compose (`postgres`, `redis`, `api`, `worker-default`, `worker-ocr`, `worker-llm`, `frontend`), Alembic migrations, `OllamaLlmClient` (`qwen2.5:7b-instruct` + `nomic-embed-text`), `PaddleOcrEngine`, `RapidOcrEngine` (PaddleOCR ONNX CPU), and optional `OxrOcrEngine` are implemented and unit-tested. Local standalone evaluation on this Windows host ran in self-contained mode (`SQLite`, `CELERY_TASK_ALWAYS_EAGER=true`, `LLM_MODE=fake`, and `OCR_ENGINE=paddle` resolving to `RapidOcrEngine` CPU ONNX because `Docker`, `Ollama`, `torch`, and full `paddleocr` are not active in the local `.venv`). Live `qwen2.5:7b-instruct` and full Docker `PaddleOCR` accuracy/latency should be re-measured on a Docker + GPU/Ollama host via `python scripts/evaluate.py --split test --llm-mode ollama`.
+- **Docker/pgvector path: RESOLVED (verified 2026-12-10).** The full Compose stack
+  (`postgres`, `redis`, `api`, `worker-default`, `worker-ocr`, `worker-llm`, `frontend`) was built and
+  executed on this Windows host with Docker Desktop `29.8.2` (WSL2) and host Ollama `0.40.21`
+  (`qwen2.5:7b-instruct` + `nomic-embed-text`). Evidence is recorded verbatim in
+  `docs/PROGRESS.md` → **Phase 10**:
+  - `docker compose ps` reports all seven services **healthy**.
+  - `alembic upgrade head` runs in the `api` service; PostgreSQL has `vector 1.0.0`, the `pages.embedding`
+    column is `udt_name=vector`, and `ix_pages_embedding_hnsw` exists.
+  - Seven files (digital PDFs, degraded PNG, XLSX, CSV) were processed by the three real Celery
+    workers over Redis (`CELERY_TASK_ALWAYS_EAGER` unset), reaching terminal states.
+  - `GET /documents/{id}/result` returned invoice fields and persisted V1/V5/V8 validation errors.
+  - `GET /search?...&semantic=true` returned pgvector cosine results with scores (top hit
+    `digital_00.pdf`, score `0.6975`); keyword search also returned results.
+  - `POST /cross-checks/run` produced matched/mismatched/unmatched pairs against the spreadsheet, and
+    `scripts/smoke.py` passed against the Docker API.
+  Two real defects were exposed and fixed during this verification: the missing pgvector comparator
+  for semantic search (`app/search.py`) and a retry path that skipped extraction after a transient LLM
+  timeout (`app/worker.py`). Both are documented in Phase 10.
+- **Previously**: the host had no active Docker, PostgreSQL+pgvector, Redis, or Ollama, so standalone
+  evaluation ran in self-contained mode (`SQLite`, `CELERY_TASK_ALWAYS_EAGER=true`, `LLM_MODE=fake`,
+  and `OCR_ENGINE=paddle` resolving to `RapidOcrEngine` CPU ONNX). `PaddleOcrEngine`, `RapidOcrEngine`,
+  and optional `OxrOcrEngine` remain unit-tested but are not installed in the Docker image.
+- **Still untested**: GPU/CUDA latency; full PaddleOCR/OXR-1.0 inside the container (the Compose stack
+  falls back to Tesseract when `OCR_SPACE_API_KEY` is empty and `paddleocr`/`torch` are absent); and a
+  full `scripts/evaluate.py --split test --llm-mode ollama` accuracy pass through Docker/PostgreSQL.
+  The scores in `docs/EVALUATION.md` were not re-measured by Phase 10.

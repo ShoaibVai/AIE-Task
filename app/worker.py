@@ -348,7 +348,9 @@ def process_document(self: Any, document_id: str) -> dict[str, Any]:
             )
 
         # Stage 2: Segment + Extract + Ground + Validate (for non-spreadsheet docs)
-        if doc.stage == "parsed" and doc.file_type not in ("xlsx", "xls", "csv"):
+        # A transient failure during extraction leaves stage="segmented" (committed
+        # before the LLM call); re-run this stage on retry instead of skipping it.
+        if doc.stage in ("parsed", "segmented") and doc.file_type not in ("xlsx", "xls", "csv"):
             stage_t0 = time.perf_counter()
             llm = get_llm_client(cfg)
             pages = list(

@@ -313,3 +313,258 @@ line_items = 4
 
 
 
+
+## Phase 10: Final verification & Docker/pgvector production run
+- **Date**: 2026-12-10
+- **Context**: a previous attempt recorded a blocked Docker pull
+  (`x509: certificate signed by unknown authority`) and no execution of the stack. On retry the same
+  host pulled `docker.io/library/python:3.11-slim` successfully, so the failure was transient
+  (Docker Desktop/registry proxy), not a repo defect. This section supersedes that blocked note with
+  an actual end-to-end run.
+- **Environment**: Windows 11, Docker Desktop `29.8.2` (WSL2), Docker Compose `v5.5.1`; host Ollama
+  `0.40.21` serving `qwen2.5:7b-instruct` and `nomic-embed-text`; models reused from Phase 9.
+
+### Part 1 — Test suite regeneration (`docs/TEST_RESULTS.txt`)
+- **Command** (exact, PowerShell; `Tee-Object` writes UTF-8):
+  ```powershell
+  .venv\Scripts\python.exe -m pytest -q --cov=app | Tee-Object -FilePath docs/TEST_RESULTS.txt
+  ```
+- **Output (tail)**:
+  ```text
+  TOTAL                  2437    400    84%
+  33 passed, 1 skipped, 6 warnings in 18.29s
+  ```
+- **Consistency checks**:
+  - `33 passed + 1 skipped = 34`, matching `pytest --collect-only -q` → `34 tests collected in 0.48s`
+    and 34 `def test_*` functions across 8 files (`accuracy_efficiency 7, ocr_oxr 3, phase1 7,
+    phase2 6, phase3 5, phase4 2, phase6 2, phase7 2`).
+  - The coverage table lists all 17 modules under `app/` (`__init__`, `config`, `crosscheck`, `db`,
+    `grounding`, `ingestion`, `llm`, `main`, `models`, `ocr`, `pipelines`, `schemas`, `search`,
+    `security`, `segmentation`, `validation`, `worker`).
+- **Smoke (ephemeral local API, `SQLite` + `CELERY_TASK_ALWAYS_EAGER=true` + `LLM_MODE=fake`)**:
+  ```text
+  $ .venv\Scripts\python.exe scripts\smoke.py
+  Uploaded 3 files: ['0da76667-d858-4e6f-b7dd-20d0ebcf4e20', '5a035167-988a-47b9-af2f-95c42263248f', '9721ffeb-21c8-49a5-b4f0-726a58800ee7']
+  Documents in DB: 3
+  SMOKE OK
+  EXITCODE=0
+  ```
+- **Fix made (smoke script only)**: the first run printed `SMOKE OK` and then exited `1` because
+  `TemporaryDirectory` cleanup hit `PermissionError: [WinError 32] ... smoke.db` while Windows still
+  held the SQLite handle. One-line change: `TemporaryDirectory(ignore_cleanup_errors=True)`. The
+  smoke assertions themselves were not changed.
+
+### Part 2 — Docker/pgvector production stack
+**Configuration changes made before/after the first start (all logged, no business logic):**
+
+| File | Change | Why |
+| --- | --- | --- |
+| `.dockerignore` (new) | exclude `.venv`, `data/`, `models/`, `frontend/node_modules`, caches, `.env`, `.git` | Without it the build context was ~760 MB and `COPY . .` overwrote the image's Linux `node_modules` with Windows binaries |
+| `frontend/.dockerignore` (new) | exclude `node_modules/`, `dist/` | Keep the Vite image's own `npm ci` output |
+| `docker-compose.yml` | `api` command = `sh -c "alembic upgrade head && uvicorn ..."` | The image CMD ran only uvicorn; `Base.metadata.create_all()` needs the `vector` extension that only `alembic/versions/0001_initial.py` creates |
+| `docker-compose.yml` | healthchecks for `worker-default`, `worker-ocr`, `worker-llm` (`celery ... inspect ping \| grep -q pong`) | Acceptance requires observable worker health |
+| `docker-compose.yml` | healthcheck for `frontend` (`wget --spider -q http://127.0.0.1:5173/`) | `localhost` resolves to `::1` in the Alpine image and was refused; Vite listens on IPv4 |
+| `scripts/smoke.py` | already supported `API_URL`; no change needed | Reused unchanged against the Docker API |
+
+Reviewed and confirmed unchanged: `postgres` uses `pgvector/pgvector:pg16`; `api`, `worker-default`
+and `worker-llm` set `OLLAMA_URL=http://host.docker.internal:11434` with
+`extra_hosts: host.docker.internal:host-gateway`; all three workers use
+`redis://redis:6379/0` from `.env` (`REDIS_URL`). `.env` was created from `.env.example` with
+`LLM_MODE=ollama` and `OLLAMA_URL=http://host.docker.internal:11434`.
+Host Ollama was started with `OLLAMA_HOST=0.0.0.0:11434` so containers could reach it; without that
+it binds `127.0.0.1` only and `/health` reported `ollama: unavailable`.
+
+**Bring-up**:
+```text
+$ docker compose up -d --build
+...
+ Container aie-task-api-1 Healthy
+ Container aie-task-frontend-1 Started
+EXIT=0
+```
+```text
+$ docker compose ps
+NAME                        IMAGE                     COMMAND                  SERVICE          STATUS
+aie-task-api-1              aie-task-api              "sh -c 'alembic upgr…"   api              Up 4 minutes (healthy)
+aie-task-frontend-1         aie-task-frontend         "docker-entrypoint.s…"   frontend         Up 12 minutes (healthy)
+aie-task-postgres-1         pgvector/pgvector:pg16    "docker-entrypoint.s…"   postgres         Up 5 hours (healthy)
+aie-task-redis-1            redis:7-alpine            "docker-entrypoint.s…"   redis            Up 5 hours (healthy)
+aie-task-worker-default-1   aie-task-worker-default   "celery -A app.worke…"   worker-default   Up 4 minutes (healthy)
+aie-task-worker-llm-1       aie-task-worker-llm       "celery -A app.worke…"   worker-llm       Up 4 minutes (healthy)
+aie-task-worker-ocr-1       aie-task-worker-ocr       "celery -A app.worke…"   worker-ocr       Up 4 minutes (healthy)
+```
+API log confirms the migrations applied before serving:
+```text
+api-1  | INFO  [alembic.runtime.migration] Running upgrade  -> 0001_initial, Initial schema with pgvector support.
+api-1  | INFO  [alembic.runtime.migration] Running upgrade 0001_initial -> 0002_add_page_ocr_words, Add ocr_words JSON column to pages table.
+api-1  | INFO:     Application startup complete.
+```
+**pgvector schema (PostgreSQL)**:
+```text
+$ docker compose exec -T postgres psql -U docintel -d docintel \
+    -c "SELECT extname, extversion FROM pg_extension WHERE extname='vector';" \
+    -c "SELECT indexname FROM pg_indexes WHERE tablename='pages';" \
+    -c "SELECT column_name, udt_name FROM information_schema.columns WHERE table_name='pages' AND column_name='embedding';"
+ extname | extversion
+---------+------------
+ vector  | 1.0.0
+
+        indexname
+-------------------------
+ pages_pkey
+ uq_pages_doc_page
+ ix_pages_embedding_hnsw
+
+ column_name | udt_name
+-------------+----------
+ embedding   | vector
+```
+**Health (a)**:
+```json
+{"status":"ok","services":{"db":"ok","redis":"ok","ollama":"ok"}}
+```
+**Upload (b)** — 7 files (digital PDFs, degraded PNG, XLSX, CSV), all accepted with `202`:
+```text
+digital_00.pdf  ed1f1c0e-f2aa-42b1-a4d8-199d4db39ed5  queued
+digital_01.pdf  04593290-25b9-4e4e-9b85-9b233722afab  queued
+digital_02.pdf  a88980d6-9cc7-4cf2-95a9-635346f37bb2  queued
+digital_03.pdf  c03423cc-c42d-4297-b8fc-a1e816fd75c4  queued
+img_blur.png    e9fd2044-c728-412e-8371-2c446904693b  queued
+ledger.xlsx     dc382df0-4bb7-4086-ac51-bf48944c1a19  queued
+ledger.csv      aa525402-f375-47a7-9a0a-571f13ea6af5  queued
+```
+**Real workers (c)** — no eager mode; tasks were received by a live Celery worker:
+```text
+worker-default-1  | [2026-12-10 10:59:35,360: INFO/MainProcess] celery@2ef53d436453 ready.
+worker-default-1  | [2026-12-10 11:01:51,687: INFO/MainProcess] Task app.worker.process_document[9ae4ba85-...] received
+worker-default-1  | [2026-12-10 11:01:51,693: INFO/MainProcess] Task app.worker.process_document[a02bdf25-...] received
+worker-default-1  | [2026-12-10 11:01:51,702: INFO/MainProcess] Task app.worker.process_document[323b0775-...] received
+worker-default-1  | [2026-12-10 11:01:51,710: INFO/MainProcess] Task app.worker.process_document[166926cf-...] received
+worker-default-1  | [2026-12-10 11:01:51,720: INFO/MainProcess] Task app.worker.process_document[979cdecf-...] received
+worker-default-1  | [2026-12-10 11:01:51,740: INFO/MainProcess] Task app.worker.process_document[86dc24a8-...] received
+worker-default-1  | [2026-12-10 11:01:51,752: INFO/MainProcess] Task app.worker.process_document[c668812c-...] received
+```
+`docker compose exec -T api printenv CELERY_TASK_ALWAYS_EAGER` (and the same in `worker-llm`) printed
+nothing — the variable is unset, so tasks went through Redis/Celery.
+**Status polling (excerpt of 28 polls, 10 s apart)**:
+```text
+17:02:07  img_blur.png=queued/uploaded  ledger.xlsx=queued/uploaded  ledger.csv=queued/uploaded  digital_02.pdf=processing/segmented  digital_00.pdf=processing/segmented  digital_03.pdf=processing/segmented  digital_01.pdf=processing/segmented
+17:03:18  ledger.xlsx=queued/uploaded  ledger.csv=queued/uploaded  digital_02.pdf=processing/segmented  digital_01.pdf=completed/completed  img_blur.png=processing/uploaded  digital_00.pdf=processing/segmented  digital_03.pdf=processing/segmented
+17:03:48  digital_01.pdf=completed/completed  ledger.xlsx=completed/completed  digital_00.pdf=processing/segmented  digital_03.pdf=processing/segmented  img_blur.png=processing/parsed  digital_02.pdf=completed/completed  ledger.csv=completed/completed
+17:04:38  digital_01.pdf=completed/completed  digital_00.pdf=completed/completed  img_blur.png=processing/segmented  ledger.xlsx=completed/completed  digital_02.pdf=completed/completed  ledger.csv=completed/completed  digital_03.pdf=completed/completed
+17:06:09  img_blur.png=completed/completed  digital_01.pdf=completed/completed  digital_00.pdf=completed/completed  ledger.xlsx=completed/completed  digital_02.pdf=completed/completed  ledger.csv=completed/completed  digital_03.pdf=completed/completed
+```
+All seven reached a terminal state; `digital_03` first completed with **zero invoices** (see Bug B)
+and was later reprocessed successfully.
+**Stored result + validation errors (d)** — `GET /documents/ed1f1c0e.../result` (excerpt; full payload
+also contains `fields`, `confidence`, line items and history):
+```json
+{
+  "document": {"filename": "digital_00.pdf", "status": "completed", "stage": "completed", "needs_review": true},
+  "invoices": [{
+    "invoice_number": null,
+    "invoice_date": "2026-07-04",
+    "supplier_name": "Delta Office Supplies",
+    "customer_name": "Initech LLC",
+    "subtotal": "1665.11",
+    "tax": "166.51",
+    "total": "1856.62",
+    "currency": "GBP",
+    "needs_review": true,
+    "validation_errors": [
+      {"rule": "V1", "severity": "error", "field": "invoice_number", "message": "Missing required field: invoice_number"},
+      {"rule": "V5", "severity": "error", "field": "total", "message": "Subtotal (1665.11) + tax (166.51) != total (1856.62)"},
+      {"rule": "V8", "severity": "warning", "field": "invoice_number", "message": "Low confidence (0.00) for required field invoice_number"}
+    ]
+  }]
+}
+```
+The injected `V5` error from the dataset truth file was caught, and the error rows persisted in
+PostgreSQL.
+**pgvector semantic search (e)** — `GET /search?q=cloud%20compute%20hours%20consulting%20retainer&semantic=true`:
+```json
+{
+  "query": "cloud compute hours consulting retainer",
+  "semantic": true,
+  "items": [
+    {"filename": "digital_00.pdf", "score": 0.6975, "matched_page": 1, "snippet": "INVOICE Date: 2026-07-04 Supplier: Delta Office Supplies ... Cloud Compute Hours  5  69.34  346.70 Consulting Retainer  3  131.6"},
+    {"filename": "digital_03.pdf", "score": 0.5315, "matched_page": 1, "snippet": "BILL OF SALE / INVOICE Merchant: Vertex Consulting Group ..."},
+    {"filename": "digital_01.pdf", "score": 0.4562, "matched_page": 1, "snippet": "TAX INVOICE From: Acme Industrial Ltd ..."},
+    {"filename": "smoke_invoice.pdf", "score": 0.443, "matched_page": 1, "snippet": "INVOICE Invoice Number: INV-2026-001 ..."},
+    {"filename": "digital_02.pdf", "score": 0.434, "matched_page": 1, "snippet": "COMMERCIAL INVOICE Invoice No: INV-2026-0003 ..."},
+    {"filename": "img_blur.png", "score": 0.4324, "matched_page": 1, "snippet": "INVOICE Invoice Number INV-2026-00 16 ..."},
+    {"filename": "smoke_receipt.png", "score": 0.4187, "matched_page": 1, "snippet": "RECEIPT #REC-9001 ..."}
+  ]
+}
+```
+Keyword control: `GET /search?q=INV-2026-0004` returned `digital_03.pdf` (`score 1.0`) and
+`ledger.xlsx` (`score 0.85`).
+**Cross-checks (f)**:
+```text
+$ POST /cross-checks/run
+{"count":9,"matched":5,"mismatched":1,"unmatched":3}
+
+$ GET /cross-checks (status summary)
+matched     5
+mismatched  1
+unmatched   3
+```
+The invoice↔spreadsheet pairs agree with the dataset truth: `INV-2026-0002` matched,
+`INV-2026-0003` mismatched (`total` 970.37 vs 985.37 in the ledger), `INV-2026-0004` matched after
+the reprocess.
+**Smoke against the Docker API (g)**:
+```text
+$ $env:API_URL="http://localhost:8000"; .venv\Scripts\python.exe scripts\smoke.py
+Uploaded 3 files: ['fcffa3ff-51d8-415c-a266-af188c5be31a', '7d4b754a-fdaa-4626-85f1-cb40b77d66db', '2e123612-b3ba-4f06-a2cf-c58806ae4b8e']
+Documents in DB: 13
+SMOKE OK
+EXIT=0
+```
+
+### Bugs found by this run (both blocked acceptance and were fixed)
+- **Bug A — semantic search crashed on PostgreSQL only.** `app/search.py` used
+  `Page.embedding.cosine_distance(...)`, but `Page.embedding` is the `Vector768` `TypeDecorator`, so
+  pgvector's comparator is not attached to the mapped attribute:
+  ```text
+  File "/app/app/search.py", line 93, in search_documents
+      (1.0 - Page.embedding.cosine_distance(q_vec)).label("score"),
+  AttributeError: Neither 'InstrumentedAttribute' object nor 'Comparator' object
+  associated with Page.embedding has an attribute 'cosine_distance'
+  ```
+  SQLite unit tests use the Python-cosine branch and never exercised this. Fix: cast the column to
+  `Vector(768)` in the PostgreSQL branch. The captured semantic results above are from the fixed code.
+- **Bug B — a transient LLM timeout silently lost extraction.** `app/worker.py` gated Stage 2 on
+  `doc.stage == "parsed"`, but the stage is committed as `"segmented"` *before* the extraction call.
+  When Ollama timed out (120 s client timeout) and Celery retried, the retry skipped Stage 2, then
+  marked the document `completed` with no invoice, no embedding and no cross-check. Evidence before
+  the fix:
+  ```text
+  digital_03.pdf | completed | completed |
+  history: parsed ok / segmented ok / retry error (Ollama request failed: timed out)
+  invoices: 0
+  ```
+  Fix: gate Stage 2 on `doc.stage in ("parsed", "segmented")`. Reprocessing `digital_03.pdf` then
+  produced `INV-2026-0004`, `validated`/`embedded`/`cross_checked`, and a `matched` cross-check.
+  The resume path was also forced deterministically on `digital_05.pdf` (stage reset to `segmented`,
+  invoice removed, task re-enqueued); history shows a second
+  `segmented → validated → embedded → cross_checked` block **with no re-parse** and invoice
+  `INV-2026-0007`:
+  ```text
+  11:12:24  segmented ok
+  11:12:58  validated ok
+  11:12:58  embedded ok
+  11:12:58  cross_checked ok
+  ```
+- **No test, prompt, scoring, seed or evaluation-script changes** were made. Local suite after the
+  fixes: `33 passed, 1 skipped` (same 34 tests).
+
+### Remaining gaps
+- The container resolves `OCR_ENGINE=ocrspace` with an empty API key to **Tesseract** (no
+  `paddleocr`/`torch` in the image). OCR quality therefore differs from the RapidOCR baseline used in
+  `docs/EVALUATION.md`; the degraded PNG shows a misread (`INV-2026-00 16`) and an extra split.
+- One real 120 s LLM timeout occurred on CPU (Bug B's trigger). The retry fix recovers it, but the
+  absolute latency remains host-specific and GPU-less.
+- `docs/EVALUATION.md` numbers were **not** re-measured through the Docker stack; this phase verifies
+  the production path, not the evaluation scores.
+
+- **Next**: Optional re-run of the full evaluation through Docker/PostgreSQL, and a GPU latency pass.
