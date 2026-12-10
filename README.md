@@ -4,7 +4,63 @@ End-to-end clinical and business document intelligence platform to ingest, parse
 
 ---
 
-## Prerequisites
+---
+
+## End users: install and run
+
+1. **Install the AI models** (Ollama + `qwen2.5:7b-instruct` + `nomic-embed-text`) with the setup script:
+   - **Windows (PowerShell):** `powershell -ExecutionPolicy Bypass -File scripts\setup-models.ps1`
+   - **Linux / macOS:** `bash scripts/setup-models.sh`
+2. **Run the desktop app** (installers are in `release/`, or on the GitHub Releases page):
+   - **Windows:** `CareDoc-Setup-<version>.exe` installer, or the portable `.exe`
+   - **Linux:** `chmod +x CareDoc-*.AppImage && ./CareDoc-*.AppImage`
+   - **macOS:** open the `.dmg` and drag CareDoc to Applications
+
+The desktop app starts its own bundled document engine; no URL or API key needs to be entered. To connect to a custom or remote backend, click the **API Live / API Offline** pill in the top bar and enter the **Backend API URL** and **`X-API-Key`**.
+
+---
+
+## How to Use CareDoc
+
+1. **Overview & Workspace Navigation:**
+   - The application opens on the **CareDoc** overview page. Click **Open Workspace** in the header (or **Launch Document Workspace** in the hero) to enter the live Document Intelligence Hub.
+   - The top utility bar displays a live **API Live / API Offline** indicator. Click it anytime to inspect Database, Redis, and Ollama health, view pipeline stage latencies, or update your API URL / `X-API-Key`.
+
+2. **Upload & Process Documents (`Documents & Upload` tab):**
+   - Drag and drop (or click **Select Files**) to upload `PDF`, `PNG`, `JPG`, `TIFF`, `XLSX`, `XLS`, or `CSV` files.
+   - Uploads are verified via magic bytes, deduplicated via SHA-256, and tracked automatically via background polling.
+   - Filter documents by **supplier**, **status** (`queued`, `processing`, `completed`, `failed`), or **Needs review only**.
+
+3. **Inspect, Verify & Correct (`Inspect` button):**
+   - Click **Inspect** on any document to view extracted segments, line items, parsed spreadsheet rows, `V1–V8` validation alerts, confidence scores, and verbatim source page snippets.
+   - Click **View Original** to preview the source PDF or image inline.
+   - Edit any extracted field and click **Save Corrections** — manual overrides are recorded in the audit trail and preserved even if you click **Reprocess (Keep Edits)**.
+
+4. **Search (`Semantic Search` tab):**
+   - Search across invoices, suppliers, and line items using keyword matching, or enable **Semantic Vector (pgvector)** for conceptual similarity search.
+
+5. **Cross-Verification (`Cross-Verification` tab):**
+   - Click **Run Cross-Verification** to automatically reconcile invoices against receipts and spreadsheet ledger rows and inspect any `matched`, `mismatched`, or `unmatched` diffs.
+
+---
+
+## Key Features
+
+- **CareDoc Frontend ("Humanized Operational Trust" UI)**: Complete responsive React + Tailwind CSS v4 application (`frontend/`) combining the 10-section CareDoc landing experience with a live connected Document Intelligence Workspace.
+- **Desktop Builds (Windows `.exe` & Linux `.AppImage`)**: Packaged via Electron (`desktop/`) into `release/` with automatic local backend detection.
+- **Safe Ingestion**: Magic-byte detection (`libmagic`), streaming upload with SHA-256 deduplication, ZIP-bomb & page-cap guards, `X-API-Key` auth, and sliding-window rate limits.
+- **Multi-Format Pipelines**: Native PDF text vs lazy 200 DPI grayscale OCR (`OcrEngine` with PaddleOCR + Tesseract fallback), OpenCV preprocessing, multi-frame TIFF, multi-sheet XLSX/XLS/CSV with merged-cell forward-fill and column synonyms.
+- **Grounded LLM Extraction**: Untrusted-data delimiters, schema-constrained JSON output (`temperature=0`, `seed=0`, `num_ctx=8192`), deterministic value-from-source grounding, and deterministic confidence `min(ocr_confidence, grounding_score)`.
+- **Deterministic Validation & Corrections**: Rules `V1–V8` using `Decimal`, `PATCH /invoices/{id}` audit trail with `overrides` surviving reprocess.
+- **Semantic Search & Cross-Verification**: 768-dim `pgvector` HNSW cosine search and automated `invoice <-> receipt` / `invoice <-> spreadsheet_row` cross-checks.
+
+---
+
+## Advanced
+
+> Docker, manual development setup, and building from source. Not needed for normal use.
+
+### Prerequisites
 
 - **For Desktop App (pre-built):**
   - Windows 10/11 (x64) or Linux (x86_64)
@@ -16,27 +72,7 @@ End-to-end clinical and business document intelligence platform to ingest, parse
 
 ---
 
-## Quick Start
-
-### Option A: Desktop Application (Windows `.exe` & Linux `.AppImage`)
-
-Pre-built desktop packages are located in `release/`:
-
-- **Windows Installer:** `release/CareDoc-Setup-1.0.0.exe` (double-click to install)
-- **Windows Portable:** `release/CareDoc-Portable-1.0.0.exe` (run directly without installing)
-- **Linux AppImage:** `release/CareDoc-1.0.0-x86_64.AppImage`
-  ```bash
-  chmod +x release/CareDoc-1.0.0-x86_64.AppImage
-  ./release/CareDoc-1.0.0-x86_64.AppImage
-  ```
-
-**Connecting the Desktop App to the Backend:**
-1. If you launch the desktop app from the project directory (or alongside a running backend on `http://127.0.0.1:8000`), it automatically detects or starts the local FastAPI server.
-2. To connect to a custom or remote backend, click the **API Live / API Offline** pill in the top utility bar (or **Backend Settings** inside the Workspace), enter your **Backend API URL** and **`X-API-Key`** (default: `dev-secret-key-change-me`), and click **Save & Reconnect**.
-
----
-
-### Option B: One-Command Local Startup (`start.bat` / `start.sh`)
+### Option 1: One-Command Local Startup (`start.bat` / `start.sh`)
 
 The repository includes launcher scripts that automatically use Docker Compose if Docker is running, or fall back to local SQLite + in-process Celery (`CELERY_TASK_ALWAYS_EAGER=true`):
 
@@ -58,7 +94,7 @@ Once started:
 
 ---
 
-### Option C: Docker Compose (Full Stack with PostgreSQL + pgvector & Redis)
+### Option 2: Docker Compose (Full Stack with PostgreSQL + pgvector & Redis)
 
 ```bash
 cp .env.example .env
@@ -84,7 +120,7 @@ make down
 
 ---
 
-### Option D: Manual Local Setup (No Docker Required)
+### Option 3: Manual Local Setup (No Docker Required)
 
 #### 1. Backend Setup (FastAPI + SQLite)
 ```bash
@@ -122,31 +158,7 @@ Open `http://localhost:5173` in your browser.
 
 ---
 
-## How to Use CareDoc
-
-1. **Overview & Workspace Navigation:**
-   - The application opens on the **CareDoc** overview page. Click **Open Workspace** in the header (or **Launch Document Workspace** in the hero) to enter the live Document Intelligence Hub.
-   - The top utility bar displays a live **API Live / API Offline** indicator. Click it anytime to inspect Database, Redis, and Ollama health, view pipeline stage latencies, or update your API URL / `X-API-Key`.
-
-2. **Upload & Process Documents (`Documents & Upload` tab):**
-   - Drag and drop (or click **Select Files**) to upload `PDF`, `PNG`, `JPG`, `TIFF`, `XLSX`, `XLS`, or `CSV` files.
-   - Uploads are verified via magic bytes, deduplicated via SHA-256, and tracked automatically via background polling.
-   - Filter documents by **supplier**, **status** (`queued`, `processing`, `completed`, `failed`), or **Needs review only**.
-
-3. **Inspect, Verify & Correct (`Inspect` button):**
-   - Click **Inspect** on any document to view extracted segments, line items, parsed spreadsheet rows, `V1–V8` validation alerts, confidence scores, and verbatim source page snippets.
-   - Click **View Original** to preview the source PDF or image inline.
-   - Edit any extracted field and click **Save Corrections** — manual overrides are recorded in the audit trail and preserved even if you click **Reprocess (Keep Edits)**.
-
-4. **Search (`Semantic Search` tab):**
-   - Search across invoices, suppliers, and line items using keyword matching, or enable **Semantic Vector (pgvector)** for conceptual similarity search.
-
-5. **Cross-Verification (`Cross-Verification` tab):**
-   - Click **Run Cross-Verification** to automatically reconcile invoices against receipts and spreadsheet ledger rows and inspect any `matched`, `mismatched`, or `unmatched` diffs.
-
----
-
-## Building Desktop Packages from Source
+### Building Desktop Packages from Source
 
 1. Build the production web bundle and copy it into `desktop/web/`:
    ```bash
@@ -171,7 +183,7 @@ Open `http://localhost:5173` in your browser.
 
 ---
 
-## Testing, Linting & Evaluation
+### Testing, Linting & Evaluation
 
 ```bash
 # Run full unit & integration test suite (uses FakeLlmClient + SQLite + eager Celery)
@@ -190,13 +202,3 @@ make eval
 ```
 
 ---
-
-## Key Features
-
-- **CareDoc Frontend ("Humanized Operational Trust" UI)**: Complete responsive React + Tailwind CSS v4 application (`frontend/`) combining the 10-section CareDoc landing experience with a live connected Document Intelligence Workspace.
-- **Desktop Builds (Windows `.exe` & Linux `.AppImage`)**: Packaged via Electron (`desktop/`) into `release/` with automatic local backend detection.
-- **Safe Ingestion**: Magic-byte detection (`libmagic`), streaming upload with SHA-256 deduplication, ZIP-bomb & page-cap guards, `X-API-Key` auth, and sliding-window rate limits.
-- **Multi-Format Pipelines**: Native PDF text vs lazy 200 DPI grayscale OCR (`OcrEngine` with PaddleOCR + Tesseract fallback), OpenCV preprocessing, multi-frame TIFF, multi-sheet XLSX/XLS/CSV with merged-cell forward-fill and column synonyms.
-- **Grounded LLM Extraction**: Untrusted-data delimiters, schema-constrained JSON output (`temperature=0`, `seed=0`, `num_ctx=8192`), deterministic value-from-source grounding, and deterministic confidence `min(ocr_confidence, grounding_score)`.
-- **Deterministic Validation & Corrections**: Rules `V1–V8` using `Decimal`, `PATCH /invoices/{id}` audit trail with `overrides` surviving reprocess.
-- **Semantic Search & Cross-Verification**: 768-dim `pgvector` HNSW cosine search and automated `invoice <-> receipt` / `invoice <-> spreadsheet_row` cross-checks.
