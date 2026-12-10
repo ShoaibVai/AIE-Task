@@ -185,7 +185,126 @@ dist/assets/index-D9wYscVS.js  276.87 kB │ gzip: 86.14 kB
 ✓ built in 834ms
 ```
 - **Known gaps**: See `docs/KNOWN_ISSUES.md` (host lacks Docker, Postgres, Redis, and Ollama; `git push` requires interactive/SSH credentials).
-- **Next**: Complete (Phase 9 OXR optional).
+- **Next**: Complete (OXR optional).
+
+## Phase 9: Real-LLM Evaluation (Ollama on CPU)
+- **Done**:
+  - Installed Ollama `0.40.21` on the evaluation host from the official Windows zip
+    (`https://ollama.com/download/ollama-windows-amd64.zip`), extracted to `C:\Users\siofa\ollama`.
+  - Removed the unused `lib\ollama\cuda_v12` and `cuda_v13` runners (host has no NVIDIA GPU) to fit
+    the models; kept the Vulkan runner.
+  - Pulled `qwen2.5:7b-instruct` (`845dbda0ea48`, 7.6B, Q4_K_M, 4.7 GB) and
+    `nomic-embed-text:latest` (`0a109f422b47`, 137M, F16, 274 MB).
+  - Confirmed `.env` already matched the required real-LLM settings
+    (`LLM_MODE=ollama`, `OLLAMA_URL=http://localhost:11434`, `OLLAMA_MODEL=qwen2.5:7b-instruct`).
+    Note: `app/config.py` reads the embedding model as `EMBED_MODEL`, not `OLLAMA_EMBED_MODEL`;
+    `.env` has `EMBED_MODEL=nomic-embed-text`.
+  - Freed ~2.40 GB of gitignored generated artifacts (`build/`, `release/`, temp, pip and mypy
+    caches) to fit the Ollama runtime and models on the 5.4 GB-free system drive.
+  - Ran one probe extraction (`digital_01.pdf`, 62.74 s) to verify Ollama before the full passes;
+    the model was therefore already resident at the start of pass 1. The "cold" label below means
+    first full pass, not cold model load.
+  - Re-generated the dataset with the existing defaults (no seed/split changes) and ran the full
+    TEST evaluation twice with `--llm-mode ollama --ocr-engine paddle`.
+  - Re-ran `--llm-mode fake` at HEAD as a control because the published fake baseline was captured at
+    older SHA `a72e2b8`. The control reproduced every accuracy number exactly (all per-field counts,
+    doc-exact 33/40, rendered 39/40, line items 93/0/3, validation 6/6, cross-check 1.000/1.000).
+  - Rewrote `docs/EVALUATION.md` as a fake-vs-real comparison report. `docs/TEST_RESULTS.txt` was
+    **not** edited (pytest was not re-run, so its count is unchanged).
+- **Host / versions**:
+  - Windows 11 Pro build 26300, AMD Ryzen 7 5700G (8C/16T, 3.80 GHz), 13.90 GB RAM,
+    AMD Radeon integrated GPU, no CUDA device; `ollama ps` reported `100% CPU`.
+  - Python `3.12.10`; Ollama `0.40.21`; generation model `qwen2.5:7b-instruct`; embedding model
+    `nomic-embed-text`; git SHA `15fc863f73e481a0f3da2a4e2e32198d68a2cd1a`.
+- **Commands and output**:
+```text
+$ curl.exe -L --fail --retry 3 -o "$env:TEMP\ollama-windows-amd64.zip" https://ollama.com/download/ollama-windows-amd64.zip
+$ tar -xf "$env:TEMP\ollama-windows-amd64.zip" -C C:\Users\siofa\ollama
+$ Remove-Item C:\Users\siofa\ollama\lib\ollama\cuda_v12,C:\Users\siofa\ollama\lib\ollama\cuda_v13 -Recurse -Force
+$ & C:\Users\siofa\ollama\ollama.exe serve *> C:\Users\siofa\ollama\serve.log   # background; GET /api/tags returned 200
+$ C:\Users\siofa\ollama\ollama.exe pull qwen2.5:7b-instruct
+success
+$ C:\Users\siofa\ollama\ollama.exe pull nomic-embed-text
+success
+
+$ .venv\Scripts\python.exe scripts/generate_dataset.py --out data/dataset
+Generated dataset: dev=23 files, test=42 files
+
+$ ollama list
+NAME                       ID              SIZE      MODIFIED
+nomic-embed-text:latest    0a109f422b47    274 MB    <timestamp>
+qwen2.5:7b-instruct        845dbda0ea48    4.7 GB    <timestamp>
+
+$ ollama ps
+NAME                   ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL
+qwen2.5:7b-instruct    845dbda0ea48    5.0 GB    100% CPU     2048       llamacpp    <keep-alive>
+nomic-embed-text:latest 0a109f422b47    389 MB    100% CPU     2048       llamacpp    <keep-alive>
+
+$ .venv\Scripts\python.exe scripts/evaluate.py --llm-mode ollama --ocr-engine paddle --out data/eval_real_cold.md --diagnostics data/eval_real_cold_diag.json
+C:\Users\siofa\OneDrive\Documents\AIE-Task\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+Wrote data\eval_real_cold.md
+
+$ .venv\Scripts\python.exe scripts/evaluate.py --llm-mode ollama --ocr-engine paddle --out data/eval_real_warm.md --diagnostics data/eval_real_warm_diag.json
+C:\Users\siofa\OneDrive\Documents\AIE-Task\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+Wrote data\eval_real_warm.md
+
+$ .venv\Scripts\python.exe scripts/evaluate.py --llm-mode fake --ocr-engine paddle --out data/eval_fake_head.md --diagnostics data/eval_fake_head_diag.json
+C:\Users\siofa\OneDrive\Documents\AIE-Task\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+Wrote data\eval_fake_head.md
+```
+- **Run metadata (UTC)**:
+```text
+pass1 ("cold"): START_UTC=2026-12-10T09:11:13.2711488Z SHA=15fc863
+pass1 ("cold"): EXIT=0 END_UTC=2026-12-10T09:42:56.1150232Z   (31m 42.8s)
+pass2 ("warm"): START_UTC=2026-12-10T09:43:04.0294719Z SHA=15fc863
+pass2 ("warm"): EXIT=0 END_UTC=2026-12-10T10:12:19.6918955Z   (29m 15.7s)
+control fake:  START_UTC=2026-12-10T10:18:27.5169129Z SHA=15fc863
+control fake:  EXIT=0 END_UTC=2026-12-10T10:18:53.5753543Z   (26.1s)
+```
+- **Probe output** (before pass 1; `OllamaLlmClient.extract_invoice` on `digital_01.pdf`):
+```text
+chars 307
+elapsed_sec 62.74
+invoice_number = INV-2026-0002
+invoice_date = 2026-05-03
+supplier_name = Acme Industrial Ltd
+customer_name = Umbrella Corp
+subtotal = 2443.16
+tax = 244.32
+total = 2687.48
+currency = USD
+line_items = 4
+```
+- **Result summary (second/warm pass; accuracy identical to first pass)**:
+  - Pipeline reliability 42/42 (100%); completed 38, expected failures 2, expected rejections 2,
+    unexpected failures 0.
+  - Per-field correct: `invoice_number` 95.0%, `invoice_date` 100.0%, `supplier_name` 100.0%,
+    `customer_name` 80.0%, `subtotal` 97.5%, `tax` 97.5%, `total` 100.0%, `currency` 100.0%.
+    Hallucination 0.0% on every field.
+  - Document exact match 32/40 (80.0%); rendered exact match 38/40 (95.0%);
+    line items P/R/F1 = 0.906/0.906/0.906 (TP=87, FP=9, FN=9).
+  - Validation catch rate 6/6 (100%); cross-check P/R 1.000/1.000.
+  - Warm latency: PDF avg 41.590 s / p95 79.943 s; JPG 91.003 s; PNG 112.789 s; TIFF 89.970 s;
+    CSV 0.132 s; XLSX 0.161 s; per-page avg 40.6676 s / p95 91.0026 s.
+    Fake baseline per-page was 0.4604 s / 1.9801 s (88.3× / 46.0×).
+  - Accuracy was identical across both passes; the warm pass was 5.5% faster per page, so the warm
+    numbers are reported (cold numbers disclosed in `docs/EVALUATION.md`).
+  - Control `--llm-mode fake` at HEAD matched the published baseline exactly on accuracy; its latency
+    was 0.407 s PDF avg / 0.4513 s per-page vs the published 0.419 s / 0.4604 s.
+- **Known gaps**:
+  - CPU-only inference: absolute latency is specific to this host; a CUDA/GPU run was not possible
+    (integrated AMD GPU only). No request hit the 120 s client timeout, but the blurred PNG took
+    112.8 s end to end.
+  - All wrong-value field regressions are formatting-only (`INv-2026-...` case, missing space in
+    customer names) and are counted as wrong by the unchanged exact-match scorer. Line-item precision
+    dropped because the LLM emitted `amount: null` for several items.
+  - Dataset truth-file sizes match the pre-run listing and sampled content is identical (generator
+    unchanged, same seeds); the whole-dataset byte hash changes because regenerated PDF/XLSX
+    containers embed new timestamps.
+- **Next**: Optional GPU re-run and an OXR-1.0 OCR comparison; neither was performed here.
 
 
 
