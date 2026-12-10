@@ -1,8 +1,6 @@
 # CareDoc — AI-Powered Document Intelligence System
 
-End-to-end clinical and business document intelligence platform to ingest, parse, OCR, extract, ground, validate, cross-verify, and search documents (`PDF`, `PNG`/`JPG`/`TIFF`, `XLSX`/`XLS`/`CSV`). Built with a **FastAPI** backend, **Celery/Redis** workers, **PostgreSQL + pgvector** (or **SQLite** for local mode), **Ollama** LLM/embeddings, a **React + TypeScript + Tailwind CSS v4** UI, and **Electron** desktop builds for Windows (`.exe`) and Linux (`.AppImage`).
-
----
+End-to-end clinical and business document intelligence platform to ingest, parse, OCR, extract, ground, validate, cross-verify, and search documents (`PDF`, `PNG`/`JPG`/`TIFF`, `XLSX`/`XLS`/`CSV`). Built with a **FastAPI** backend, **Celery/Redis** workers, **PostgreSQL + pgvector** (or **SQLite** for local mode), **Ollama** LLM/embeddings, a **React + TypeScript + Tailwind CSS v4** UI, and **Electron** desktop builds for Windows (`.exe`), macOS (`.dmg`), and Linux (`.AppImage`).
 
 ---
 
@@ -47,7 +45,7 @@ The desktop app starts its own bundled document engine; no URL or API key needs 
 ## Key Features
 
 - **CareDoc Frontend ("Humanized Operational Trust" UI)**: Complete responsive React + Tailwind CSS v4 application (`frontend/`) combining the 10-section CareDoc landing experience with a live connected Document Intelligence Workspace.
-- **Desktop Builds (Windows `.exe` & Linux `.AppImage`)**: Packaged via Electron (`desktop/`) into `release/` with automatic local backend detection.
+- **Desktop Builds (Windows `.exe`, macOS `.dmg`, & Linux `.AppImage`)**: Packaged via Electron (`desktop/`) with an embedded PyInstaller backend (`backend_entry.py`) that starts automatically.
 - **Safe Ingestion**: Magic-byte detection (`libmagic`), streaming upload with SHA-256 deduplication, ZIP-bomb & page-cap guards, `X-API-Key` auth, and sliding-window rate limits.
 - **Multi-Format Pipelines**: Native PDF text vs lazy 200 DPI grayscale OCR (`OcrEngine` with PaddleOCR + Tesseract fallback), OpenCV preprocessing, multi-frame TIFF, multi-sheet XLSX/XLS/CSV with merged-cell forward-fill and column synonyms.
 - **Grounded LLM Extraction**: Untrusted-data delimiters, schema-constrained JSON output (`temperature=0`, `seed=0`, `num_ctx=8192`), deterministic value-from-source grounding, and deterministic confidence `min(ocr_confidence, grounding_score)`.
@@ -63,8 +61,8 @@ The desktop app starts its own bundled document engine; no URL or API key needs 
 ### Prerequisites
 
 - **For Desktop App (pre-built):**
-  - Windows 10/11 (x64) or Linux (x86_64)
-  - Running CareDoc backend (either local Python 3.12+ or a remote CareDoc API server)
+  - Windows 10/11 (x64), macOS (x64 / arm64), or Linux (x86_64)
+  - Optional: Ollama (`qwen2.5:7b-instruct` and `nomic-embed-text`) via `scripts/setup-models.sh` or `scripts/setup-models.ps1`
 - **For Local Development / Running the Backend:**
   - **Python 3.12+**
   - **Node.js 20+** and **npm**
@@ -168,13 +166,16 @@ Open `http://localhost:5173` in your browser.
    ```
    Copy `frontend/dist` to `desktop/web` (PowerShell: `Copy-Item -Path frontend\dist -Destination desktop\web -Recurse -Force`).
 
-2. Install Electron dependencies and build installers in `desktop/`:
+2. Install Electron dependencies and build installers in `desktop/` (runs `scripts/prepare-backend.js` to freeze and stage the backend automatically):
    ```bash
    cd desktop
    npm install
 
    # Build Windows NSIS installer & Portable .exe
    npm run build:win
+
+   # Build macOS .dmg & .zip
+   npm run build:mac
 
    # Build Linux x86_64 .AppImage
    npm run build:linux
